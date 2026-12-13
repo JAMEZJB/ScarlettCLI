@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Vorssaint script for Scarlett CLI: switches between two presets.
+# In Vorssaint's Settings, Command Bar, add a Script named "Scarlett", choose this file where it is, and turn on
+# "Also run when its name is typed on its own". Then typing "Scarlett" in the Command Bar switches presets.
+# For a key combination as well, turn on "Run from its global shortcut without opening the bar" and set one.
+# A notification says which preset is now on.
+#
+# The two presets: edit the names below, or put them one per line in
+#   ~/Library/Application Support/Scarlett CLI/vorssaint-presets.txt
+# That file, when it holds two names, wins over the names below.
+FIRST="Desk"
+SECOND="Desk + PC"
+
+# Vorssaint runs scripts without HOME set, so ask the directory service for the home folder.
+home=${HOME:-}
+if [ -z "$home" ]; then
+    home=$(/usr/bin/dscl . -read "/Users/$(/usr/bin/id -un)" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')
+fi
+conf="${SCARLETT_CLI_HOME:-$home/Library/Application Support/Scarlett CLI}/vorssaint-presets.txt"
+note=""
+if [ -f "$conf" ]; then
+    { IFS= read -r a; IFS= read -r b; } < "$conf"
+    a=$(printf '%s' "${a:-}" | tr -d '\r')
+    b=$(printf '%s' "${b:-}" | tr -d '\r')
+    if [ -n "$a" ] && [ -n "$b" ]; then
+        FIRST=$a
+        SECOND=$b
+    else
+        note="vorssaint-presets.txt does not hold two preset names, one per line; using \"$FIRST\" and \"$SECOND\"."
+    fi
+fi
+
+here=$(cd "$(dirname "$0")/../.." && pwd)
+if [ -n "${1:-}" ]; then
+    # Something typed after the name. The Command Bar runs a script whenever typing pauses, so this never
+    # changes anything: it only shows the presets, numbered, with the one that is on now marked.
+    "$here/bin/scarlett" quick list 2>&1
+    exit 0
+fi
+out=$("$here/bin/scarlett" quick "$FIRST" "$SECOND" 2>&1)
+status=$?
+if [ -n "$note" ]; then
+    out=$(printf '%s\n%s' "$note" "$out")
+fi
+printf '%s\n' "$out"
+# A shortcut runs the script with nothing on screen, so say what happened.
+if [ -z "${SCARLETT_NO_NOTIFY:-}" ]; then
+    /usr/bin/osascript - "$out" >/dev/null 2>&1 <<'APPLESCRIPT'
+on run argv
+    display notification (item 1 of argv) with title "Scarlett"
+end run
+APPLESCRIPT
+fi
+exit $status

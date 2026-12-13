@@ -1,0 +1,7 @@
+# The Windows launcher must keep Windows line endings; everything else is plain text with LF.
+*.cmd text eol=crlf
+*.py text eol=lf
+*.sh text eol=lf
+bin/scarlett text eol=lf
+*.rules text eol=lf
+*.conf text eol=lf

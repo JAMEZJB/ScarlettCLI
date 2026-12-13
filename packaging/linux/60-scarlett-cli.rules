@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Scarlett CLI: lets the person logged in at this computer use a Focusrite Scarlett 4i4 4th Gen
+# over USB without sudo. Install:
+#   sudo cp 60-scarlett-cli.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+# then unplug the Scarlett and plug it back in.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1235", ATTR{idProduct}=="821a", TAG+="uaccess"

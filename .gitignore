@@ -1,0 +1,37 @@
+# Local notes, not part of the project.
+/CLAUDE.md
+/CLAUDE.local.md
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Build output and caches: regenerable, never committed.
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+**/.venv/
+build/
+dist/
+.build/
+*.dSYM/
+target/
+node_modules/
+
+# Other people's code, cloned to read. Never committed here.
+reference/
+
+# Private material: USB captures, dumps of the real device's state, presets saved from it, notes with serial numbers.
+_private/
+captures/
+*.pcap
+*.pcapng
+logs/
+**/logs/
+
+# Secrets / local config (there should be none).
+.env
+.env.*
+*.local
