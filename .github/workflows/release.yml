@@ -101,7 +101,14 @@ jobs:
           scarlettcli --version
           test -f /usr/lib/udev/rules.d/60-scarlett-cli.rules
           sudo apt-get remove -y scarlettcli
-          if command -v scarlettcli; then echo "still installed after remove"; exit 1; fi
+          # Look at the disk and at dpkg, not `command -v`: bash remembers the path of a command it has run,
+          # so `command -v` would still name it after removal. -L also catches a link left pointing nowhere.
+          for path in /usr/bin/scarlettcli /usr/lib/scarlettcli /usr/lib/udev/rules.d/60-scarlett-cli.rules; do
+            if [ -e "$path" ] || [ -L "$path" ]; then echo "still there after remove: $path"; exit 1; fi
+          done
+          if dpkg-query -W -f='${Status}' scarlettcli 2>/dev/null | grep -q 'install ok installed'; then
+            echo "dpkg still lists scarlettcli as installed"; exit 1
+          fi
       - name: Check the one-line installer against this build
         run: |
           cd dist/release && sha256sum scarlettcli-linux-x86_64.tar.gz > SHA256SUMS && cd ../..
