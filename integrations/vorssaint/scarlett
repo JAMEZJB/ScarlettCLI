@@ -35,10 +35,10 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 if [ -n "${1:-}" ]; then
     # Something typed after the name. The Command Bar runs a script whenever typing pauses, so this never
     # changes anything: it only shows the presets, numbered, with the one that is on now marked.
-    "$here/bin/scarlett" quick list 2>&1
+    "$here/bin/scarlettcli" quick list 2>&1
     exit 0
 fi
-out=$("$here/bin/scarlett" quick "$FIRST" "$SECOND" 2>&1)
+out=$("$here/bin/scarlettcli" quick "$FIRST" "$SECOND" 2>&1)
 status=$?
 if [ -n "$note" ]; then
     out=$(printf '%s\n%s' "$note" "$out")

@@ -3,7 +3,7 @@
 # Runs Scarlett CLI from this checkout, using its own Python environment.
 here=$(cd "$(dirname "$0")/.." && pwd)
 if [ ! -x "$here/.venv/bin/python" ]; then
-    echo "scarlett: no Python environment yet. See README.md, 'Set up'." >&2
+    echo "scarlettcli: no Python environment yet. See README.md, 'Set up'." >&2
     exit 1
 fi
 PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "$here/.venv/bin/python" -m scarlett_cli "$@"

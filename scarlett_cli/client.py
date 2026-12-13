@@ -56,7 +56,7 @@ def untested_firmware_message(firmware: int | None) -> str:
     proven = ", ".join(str(v) for v in sorted(model.PROVEN_FIRMWARE))
     return (
         f"this Scarlett runs firmware {firmware}, and this tool has only been tested with firmware {proven}. "
-        "Reading works, and so does a dry run (scarlett -n ...), but nothing will be changed: a firmware update "
+        "Reading works, and so does a dry run (scarlettcli -n ...), but nothing will be changed: a firmware update "
         "can move or change settings. Check a dry run first; to change settings anyway, at your own risk, put "
         "--allow-untested-firmware before the command."
     )

@@ -2,6 +2,12 @@
 *.cmd text eol=crlf
 *.py text eol=lf
 *.sh text eol=lf
-bin/scarlett text eol=lf
+bin/scarlettcli text eol=lf
 *.rules text eol=lf
 *.conf text eol=lf
+packaging/macos/postinstall text eol=lf
+packaging/linux/postinst text eol=lf
+packaging/linux/postrm text eol=lf
+packaging/linux/control.in text eol=lf
+integrations/vorssaint/scarlett text eol=lf
+*.yml text eol=lf

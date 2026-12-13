@@ -307,14 +307,14 @@ def _change(ctx: Context, make_target: Callable[[dict], dict], *, confirm: bool,
         for line in also:
             ctx.print(f"  {line}")
     if not left.empty:
-        ctx.err.write("scarlett: the Scarlett did not take every change. Still different:\n")
+        ctx.err.write("scarlettcli: the Scarlett did not take every change. Still different:\n")
         for line in left.lines:
             ctx.err.write(f"  {line}\n")
         if any("gain" in line for line in left.lines):
             ctx.err.write("  With Safe on, the Scarlett moves the gain by itself.\n")
         ctx.err.write(f"  The settings from before are in {backup}\n")
         return 1
-    ctx.print("Done. To go back to how it was: scarlett undo")
+    ctx.print("Done. To go back to how it was: scarlettcli undo")
     return 0
 
 
@@ -559,7 +559,7 @@ def cmd_autogain(ctx: Context, args: argparse.Namespace) -> int:
             ctx.print("Auto Gain cancelled; the Scarlett puts the gain back to what it was.")
             return 0
         if running:
-            raise CliError("Auto Gain is already running; wait for it, or: scarlett autogain cancel")
+            raise CliError("Auto Gain is already running; wait for it, or: scarlettcli autogain cancel")
         for i in picked:
             ctx.print(f"Input {i + 1}: gain is {current['inputs'][str(i + 1)]['gain']} dB")
         ctx.print(
@@ -611,7 +611,7 @@ def cmd_autogain(ctx: Context, args: argparse.Namespace) -> int:
         for line in also:
             ctx.print(f"  {line}")
     if any(current["inputs"][str(i + 1)]["gain"] != after["inputs"][str(i + 1)]["gain"] for i in picked):
-        ctx.print("To go back to the gain from before: scarlett undo")
+        ctx.print("To go back to the gain from before: scarlettcli undo")
     return 1 if failed else 0
 
 
@@ -677,10 +677,10 @@ def cmd_devmap(ctx: Context, args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="scarlett",
+        prog="scarlettcli",
         description="Control a Focusrite Scarlett 4i4 4th Gen from the command line.",
     )
-    parser.add_argument("--version", action="version", version=f"scarlett {__version__}")
+    parser.add_argument("--version", action="version", version=f"scarlettcli {__version__}")
     parser.add_argument("--trace", action="store_true", help="print every command sent to the device")
     parser.add_argument(
         "-n", "--dry-run", action="store_true", help="show what a command would change, but change nothing"
@@ -827,10 +827,10 @@ def main(
     try:
         return args.func(ctx, args)
     except (CliError, DeviceError, ReadOnlyError) as exc:
-        err.write(f"scarlett: {exc}\n")
+        err.write(f"scarlettcli: {exc}\n")
         return 1
     except Exception as exc:  # USB-level failures from the transport
         if type(exc).__name__ == "UsbError":
-            err.write(f"scarlett: {exc}\n")
+            err.write(f"scarlettcli: {exc}\n")
             return 1
         raise

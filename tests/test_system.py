@@ -110,10 +110,10 @@ class FailureWordsTests(unittest.TestCase):
     def test_each_system_gets_its_own_advice(self):
         text = "synthetic placeholder error"
         self.assertIn("WinUSB", system.open_failure_help(None, text, "win32"))
-        self.assertIn("scarlett doctor", system.open_failure_help(None, text, "win32"))
+        self.assertIn("scarlettcli doctor", system.open_failure_help(None, text, "win32"))
         self.assertIn(system.LINUX_UDEV_RULE, system.open_failure_help(13, text, "linux"))
         self.assertIn("another program or driver", system.open_failure_help(16, text, "linux"))
-        self.assertIn("scarlett doctor", system.open_failure_help(5, text, "linux"))
+        self.assertIn("scarlettcli doctor", system.open_failure_help(5, text, "linux"))
         self.assertIn("quit Focusrite Control 2", system.open_failure_help(13, text, "darwin"))
         for name in ("darwin", "win32", "linux"):
             self.assertIn(text, system.open_failure_help(13, text, name))

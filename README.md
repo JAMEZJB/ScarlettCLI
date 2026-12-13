@@ -7,7 +7,7 @@ opening the app. An unofficial tool, not made or supported by Focusrite.
 - **Proven on:** a Scarlett 4i4 4th Gen with firmware 2452, on macOS. Every command has been run against that
   real device; Auto Gain only as far as a "too quiet" result and a cancel, not a successful run.
 - **Windows and Linux:** the tool installs and its tests pass, but it has **never talked to a real Scarlett** on
-  either. See "Set up" for what is expected to stand in the way on each.
+  either. See "Run from the source" for what is expected to stand in the way on each.
 - **Other models are refused.** On a firmware version other than 2452 the tool reads but refuses to change
   anything unless you put `--allow-untested-firmware` before the command (see "Only tested on").
 - **Focusrite Control 2 must be closed** while it runs: the two cannot share the device, and the tool refuses to
@@ -18,11 +18,59 @@ opening the app. An unofficial tool, not made or supported by Focusrite.
 It talks to the Scarlett directly over USB, through the same control interface Focusrite Control 2 uses. It loads
 the presets Focusrite Control 2 has already saved on the computer, and its own saved snapshots.
 
-## Set up
+## Install
 
-Needs Python 3.10 or later. It runs on macOS, Windows and Linux, but **only macOS has been used with a real
-Scarlett so far**. On any system, `scarlett doctor` prints what the tool can see (USB, drivers, the app) and
-changes nothing; run it first on a new computer.
+One line in a terminal, or one file to double-click. Either way you get the `scarlettcli` command, with Python
+and libusb built in, so nothing else needs installing first.
+
+**macOS or Linux**, in Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JAMEZJB/ScarlettCLI/main/install.sh | sh
+```
+
+**Windows**, in PowerShell:
+
+```text
+irm https://raw.githubusercontent.com/JAMEZJB/ScarlettCLI/main/install.ps1 | iex
+```
+
+**Or download one file and double-click it**, from [the latest release](https://github.com/JAMEZJB/ScarlettCLI/releases/latest):
+
+| System | File |
+| --- | --- |
+| macOS 11 or later, Apple Silicon and Intel | `ScarlettCLI-macOS.pkg` |
+| Windows 10 or 11, 64-bit Intel/AMD | `ScarlettCLI-Windows-x64-setup.exe` |
+| Linux, 64-bit Intel/AMD (Ubuntu 22.04, Debian 12 or later) | `scarlettcli-linux-amd64.deb` |
+
+Then open a new terminal and run `scarlettcli doctor`. It prints what the tool can see (USB, drivers, the app)
+and changes nothing.
+
+- **The one-line commands** download the latest release for your computer and check it against the release's
+  `SHA256SUMS` before installing. On macOS and Linux they install to `/usr/local/lib/scarlettcli`, with the command
+  in `/usr/local/bin`, and ask for your password only if that folder needs it. On Windows they install for you
+  alone, to `%LOCALAPPDATA%\Programs\scarlettcli`, and add that folder to your PATH; no administrator rights.
+- **The double-click installers are not signed**, so the system warns the first time:
+  - On a Mac, "cannot be opened because it is from an unidentified developer": right-click the file and choose
+    Open, or allow it in System Settings, Privacy & Security.
+  - On Windows, "Windows protected your PC": click More info, then Run anyway.
+  - The `.pkg` installs to the same places as the one-line command. The `setup.exe` installs for you alone, like
+    its one-line command. The `.deb` installs to `/usr/lib/scarlettcli` and also sets up USB access (step 1
+    under Linux below).
+- **Windows and Linux** still have the caveats below: the tool installs and runs there, but it has never talked to
+  a real Scarlett on either.
+- **To uninstall:**
+  - macOS or Linux, installed by the one-line command or the `.pkg`:
+    `curl -fsSL https://raw.githubusercontent.com/JAMEZJB/ScarlettCLI/main/install.sh | sh -s -- --uninstall`.
+  - Linux `.deb`: `sudo apt remove scarlettcli`.
+  - Windows: Settings, Apps, Scarlett CLI. Or, if you used the one-line command:
+    `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/JAMEZJB/ScarlettCLI/main/install.ps1))) -Uninstall`.
+  - None of these touch your saved presets or backups (see "Where files live").
+
+## Run from the source
+
+Instead of installing, you can run it from a copy of this repository. This needs Python 3.10 or later. The notes
+for Windows and Linux below apply however you installed it.
 
 ### macOS
 
@@ -44,15 +92,21 @@ python3 -m venv .venv
 
 ```text
 py -3 -m venv .venv
+```
+
+```text
 .venv\Scripts\python -m pip install --require-hashes -r requirements.txt -r requirements-windows.txt
-bin\scarlett doctor
+```
+
+```text
+bin\scarlettcli doctor
 ```
 
 The second file brings libusb itself, which Windows does not have. The tool installs, starts and passes its tests
 on Windows 11, but it has not been tried there with a Scarlett plugged in, and one thing may stop it:
 
 - libusb can only reach the Scarlett's control interface if Windows has given that interface the **WinUSB**
-  driver. `scarlett doctor` lists which driver has each part of the Scarlett.
+  driver. `scarlettcli doctor` lists which driver has each part of the Scarlett.
 - With **Focusrite's own driver installed** (it comes with Focusrite Control 2), that driver is expected to hold
   the whole device, and this tool will say it cannot get in. There is no known way round that yet: it would mean
   working out how Focusrite's driver is spoken to, on a Windows computer with the Scarlett attached.
@@ -67,14 +121,25 @@ preset from anywhere.
 
 ### Linux
 
-```text
-sudo apt install libusb-1.0-0        (Fedora: sudo dnf install libusb1)
-python3 -m venv .venv
-.venv/bin/pip install --require-hashes -r requirements.txt
-bin/scarlett doctor
+```bash
+sudo apt install libusb-1.0-0
 ```
 
-Two one-off steps, both as root; `scarlett doctor` and the files in `packaging/linux/` spell them out:
+On Fedora that is `sudo dnf install libusb1`. Then:
+
+```bash
+python3 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install --require-hashes -r requirements.txt
+```
+
+```bash
+bin/scarlettcli doctor
+```
+
+Two one-off steps, both as root; `scarlettcli doctor` and the files in `packaging/linux/` spell them out:
 
 1. **Let your user reach the Scarlett over USB:** copy `packaging/linux/60-scarlett-cli.rules` to
    `/etc/udev/rules.d/`, run `sudo udevadm control --reload`, then unplug and replug the Scarlett.
@@ -91,10 +156,10 @@ loads with `--file`. Not tried on a real Linux computer yet.
 ## Use
 
 ```bash
-bin/scarlett show
+scarlettcli show
 ```
 
-On Windows the command is `bin\scarlett`.
+Run from the source, the command is `bin/scarlettcli` (on Windows, `bin\scarlettcli`).
 
 ### Looking (never changes the Scarlett)
 
@@ -132,36 +197,36 @@ before going ahead. `--yes` skips the question, for use from scripts and buttons
 These do exactly what is typed, so they print the change (and any `CAUTION`) but do not ask.
 
 ```text
-scarlett input 1 gain 30              gain, 0 to 70 dB
-scarlett input 1 48v on               phantom power
-scarlett input 2 air presence         off, presence, or drive (presence and drive)
-scarlett input 1 level inst           line or inst
-scarlett input 1 safe on              Clip Safe
-scarlett input 1 gain 24 48v on       several settings of one input at once
-scarlett input 3 boost 6              line boost on inputs 3 and 4: 0, 6 or 12 dB
-scarlett input link on                link inputs 1 and 2
-scarlett input select 2               which input the front panel controls
+scarlettcli input 1 gain 30              gain, 0 to 70 dB
+scarlettcli input 1 48v on               phantom power
+scarlettcli input 2 air presence         off, presence, or drive (presence and drive)
+scarlettcli input 1 level inst           line or inst
+scarlettcli input 1 safe on              Clip Safe
+scarlettcli input 1 gain 24 48v on       several settings of one input at once
+scarlettcli input 3 boost 6              line boost on inputs 3 and 4: 0, 6 or 12 dB
+scarlettcli input link on                link inputs 1 and 2
+scarlettcli input select 2               which input the front panel controls
 
-scarlett mix A mute "playback 1-2"    mute a channel in a mix
-scarlett mix A unmute "playback 1-2"
-scarlett mix A solo "analogue 3"      hear only the soloed channels of that mix
-scarlett mix A unsolo "analogue 3"
-scarlett mix B level "analogue 3" -6  fader level in whole dB, up to +6, or off
-scarlett mix A pan "analogue 3" L50   pan: centre, L1 to L100, R1 to R100
-scarlett mix B level -6               the whole mix's own level (no channel named)
-scarlett mix B mute                   mute the whole mix; unmute to bring it back
-scarlett mix split "playback 1-2" on  split a stereo pair into two mono channels (all mixes)
+scarlettcli mix A mute "playback 1-2"    mute a channel in a mix
+scarlettcli mix A unmute "playback 1-2"
+scarlettcli mix A solo "analogue 3"      hear only the soloed channels of that mix
+scarlettcli mix A unsolo "analogue 3"
+scarlettcli mix B level "analogue 3" -6  fader level in whole dB, up to +6, or off
+scarlettcli mix A pan "analogue 3" L50   pan: centre, L1 to L100, R1 to R100
+scarlettcli mix B level -6               the whole mix's own level (no channel named)
+scarlettcli mix B mute                   mute the whole mix; unmute to bring it back
+scarlettcli mix split "playback 1-2" on  split a stereo pair into mono (all mixes)
 
-scarlett route "output 3-4" "mix a"   send a source to an output
-scarlett route headphones "mix b"
-scarlett route loopback off
-scarlett route split "output 3-4" on  show an output pair as two mono outputs in the app
+scarlettcli route "output 3-4" "mix a"   send a source to an output
+scarlettcli route headphones "mix b"
+scarlettcli route loopback off
+scarlettcli route split "output 3-4" on  show the pair as mono outputs in the app
 
-scarlett brightness low               front panel: high, medium, low
-scarlett sleep on                     front panel lights go out after 10 minutes
-scarlett sleep 30m                    or after a time: 90s, 30m, 2h; sleep off keeps them on
-scarlett autogain 2                   Auto Gain on input 1, 2 or both; autogain cancel stops it
-scarlett autogain-target --mean -18 --peak -12
+scarlettcli brightness low               front panel: high, medium, low
+scarlettcli sleep on                     front panel lights go out after 10 minutes
+scarlettcli sleep 30m                    or after 90s, 30m or 2h; off keeps them lit
+scarlettcli autogain 2                   Auto Gain on input 1, 2 or both (or cancel)
+scarlettcli autogain-target --mean -18 --peak -12
 ```
 
 Pan on a channel that is split to mono places it between left and right, 3 dB down on both sides at the centre.
@@ -183,7 +248,7 @@ after Air and Safe) and Off.
 ### For every command
 
 - `--dry-run` (or `-n`) before the command shows what it would change and changes nothing:
-  `scarlett -n route headphones "mix b"`.
+  `scarlettcli -n route headphones "mix b"`.
 - `--trace` before the command prints every message sent to the Scarlett.
 - `--allow-untested-firmware` before the command allows changes on a firmware version the tool has not been tested
   with. Without it, such a Scarlett can be read but not changed. Use it at your own risk, after a dry run.
@@ -281,13 +346,21 @@ The tests need no Scarlett: they run against an in-memory fake with a made-up de
 while they run. The Windows and Linux behaviour is tested by faking the system. The whole suite has been run on
 macOS and on Windows 11; it has not been run on Linux.
 
+## Building the downloads
+
+`packaging/build.py` builds the standalone program for the computer it runs on (PyInstaller), with libusb as a
+separate file inside it, then the archive and the double-click installer. The release workflow,
+`.github/workflows/release.yml`, does this on macOS, Linux and Windows for every `v*` tag and attaches the
+files, with `SHA256SUMS`, to the release. Every download it uses is pinned by checksum, and every Python package
+by hash (`requirements-build.lock`).
+
 ## Only tested on
 
 A Scarlett 4i4 4th Gen, firmware 2452, on macOS, where every command has been run against the real device. Auto
 Gain has only been run as far as a "too quiet" result and a cancel, on an input with nothing plugged in; a
 successful Auto Gain run has only been tested against the pretend device the tests use.
-On Windows and Linux the tool has never talked to a real Scarlett: see "Set up" for what is expected to stand in
-the way on each. Whether settings survive unplugging the Scarlett has not been tested.
+On Windows and Linux the tool has never talked to a real Scarlett: see "Run from the source" for what is expected
+to stand in the way on each. Whether settings survive unplugging the Scarlett has not been tested.
 
 - **Other models** are refused, with no override: the routing, mixer and input tables in the code are the
   4i4 4th Gen's alone.
@@ -304,7 +377,7 @@ the way on each. Whether settings survive unplugging the Scarlett has not been t
 Please open an issue on GitHub. Include what you ran, what happened, and the output of:
 
 ```bash
-bin/scarlett doctor
+scarlettcli doctor
 ```
 
 Read that output before posting it and remove anything you would rather keep private: its file paths include your
@@ -331,7 +404,8 @@ trademarks; they are used here only to say which device and app this tool works 
 - **Read for reference, no code taken:** [alsa-scarlett-gui](https://github.com/geoffreybennett/alsa-scarlett-gui)
   (Geoffrey D. Bennett, GPL-3.0-or-later) and
   [scarlett-mixcontrol-1stgen](https://github.com/MarecekW/scarlett-mixcontrol-1stgen) (MIT).
-- **Dependencies** (not included in this repository; installed by pip or your package manager):
+- **Dependencies** (not included in this repository; installed by pip or your package manager, and built into
+  the downloads, whose extra contents and licences are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)):
 
 | Package | Used for | Licence |
 | --- | --- | --- |

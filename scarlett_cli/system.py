@@ -3,7 +3,7 @@
 
 Only macOS has been run against a real Scarlett. The Windows and Linux
 parts are written from each system's documented behaviour and are checked
-by tests that fake the system; `scarlett doctor` prints what the tool finds
+by tests that fake the system; `scarlettcli doctor` prints what the tool finds
 so the first real run on either system shows what is true.
 
 Windows: the control interface must have the WinUSB driver for libusb to
@@ -145,7 +145,7 @@ def windows_driver_help() -> str:
     return (
         "Windows has not let this tool reach the Scarlett's control interface. On Windows that interface "
         "needs the WinUSB driver, and Focusrite's own driver normally holds the whole device. "
-        "Run 'scarlett doctor' to see which driver has it; README.md, 'Windows', says what the choices are."
+        "Run 'scarlettcli doctor' to see which driver has it; README.md, 'Windows', says what the choices are."
     )
 
 
@@ -175,9 +175,9 @@ def open_failure_help(errno_value: int | None, text: str, platform_name: str | N
         if errno_value == 16:  # EBUSY
             return (
                 "another program or driver is using the Scarlett's control interface; "
-                f"'scarlett doctor' shows what this tool can see. ({text})"
+                f"'scarlettcli doctor' shows what this tool can see. ({text})"
             )
-        return f"could not open the Scarlett's control interface: {text}. 'scarlett doctor' shows what this tool can see."
+        return f"could not open the Scarlett's control interface: {text}. 'scarlettcli doctor' shows what this tool can see."
     return (
         "could not open the Focusrite Control interface. Another program is probably "
         f"using it: quit Focusrite Control 2 and try again. ({text})"

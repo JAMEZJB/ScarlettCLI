@@ -1,0 +1,15 @@
+Package: scarlettcli
+Version: {version}
+Section: sound
+Priority: optional
+Architecture: amd64
+Depends: libc6 (>= 2.35), libudev1
+Installed-Size: {size}
+Maintainer: Scarlett CLI <https://github.com/JAMEZJB/ScarlettCLI/issues>
+Homepage: https://github.com/JAMEZJB/ScarlettCLI
+Description: command-line control for the Focusrite Scarlett 4i4 4th Gen
+ Loads Focusrite Control 2 presets and changes single settings (gain, 48V,
+ Air, mixer, routing) over USB. Unofficial; not made or supported by Focusrite.
+ To use it, the kernel's own Scarlett mixer driver must be switched off for
+ this device: see /usr/share/doc/scarlettcli/scarlett-cli.conf and run
+ "scarlettcli doctor".

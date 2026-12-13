@@ -76,18 +76,18 @@ def _app_only_notes(current: dict, wanted: dict) -> list[str]:
     if "mean" in target_level and target_level["mean"] != now_level.get("mean"):
         notes.append(
             f"Auto Gain target {target_level['mean']} dBFS (the Scarlett has {now_level.get('mean')}; "
-            f"use: scarlett autogain-target --mean {target_level['mean']} --peak {target_level.get('peak')})"
+            f"use: scarlettcli autogain-target --mean {target_level['mean']} --peak {target_level.get('peak')})"
         )
     panel, now_panel = wanted.get("front_panel", {}), current.get("front_panel", {})
     if "brightness" in panel and panel["brightness"] != now_panel.get("brightness"):
         notes.append(
             f"LED brightness {panel['brightness']} (the Scarlett has {now_panel.get('brightness')}; "
-            f"use: scarlett brightness {panel['brightness']})"
+            f"use: scarlettcli brightness {panel['brightness']})"
         )
     if "sleep_enabled" in panel and "sleep_seconds" in now_panel:
         if bool(panel["sleep_enabled"]) != bool(now_panel["sleep_seconds"]):
             word = "on" if panel["sleep_enabled"] else "off"
-            notes.append(f"LED sleep {word} (the Scarlett has it {_onoff(now_panel['sleep_seconds'])}; use: scarlett sleep {word})")
+            notes.append(f"LED sleep {word} (the Scarlett has it {_onoff(now_panel['sleep_seconds'])}; use: scarlettcli sleep {word})")
     return [f"{note} - Focusrite Control 2 does not load this from a preset either" for note in notes]
 
 
@@ -153,7 +153,7 @@ def build_plan(current: dict, target: dict) -> Plan:
             # A Focusrite Control 2 preset: what linking does to the other settings is not confirmed.
             plan.skipped.append(
                 f"Link inputs 1-2 {_onoff(current['input_link'])} -> {_onoff(target['input_link'])} "
-                "(use: scarlett input link on|off)"
+                "(use: scarlettcli input link on|off)"
             )
 
     if "input_select" in target and target["input_select"] != current.get("input_select"):

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes.util
 import os
+import sys
 import time
 
 from . import model, protocol, system
@@ -30,10 +31,32 @@ class UsbError(Exception):
     """Something went wrong at the USB level, in words a person can act on."""
 
 
+# In the standalone downloads, libusb ships beside the program in this folder (packaging/build.py), as a separate
+# file so it can be replaced (it is LGPL).
+BUNDLED_LIBUSB_DIR = "libusb"
+_BUNDLED_LIBUSB_NAMES = ("libusb-1.0.dylib", "libusb-1.0.so.0", "libusb-1.0.so", "libusb-1.0.dll")
+
+
+def bundled_libusb(base: str | None = None) -> str | None:
+    """The libusb that came with a standalone download, or None when running from a checkout."""
+    if base is None:
+        if not getattr(sys, "frozen", False):
+            return None
+        base = getattr(sys, "_MEIPASS", None) or os.path.dirname(sys.executable)
+    for name in _BUNDLED_LIBUSB_NAMES:
+        path = os.path.join(base, BUNDLED_LIBUSB_DIR, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def find_libusb(name: str) -> str | None:
     override = os.environ.get("SCARLETT_CLI_LIBUSB")
     if override:
         return override
+    bundled = bundled_libusb()
+    if bundled:
+        return bundled
     try:
         # The libusb-package wheel carries libusb itself; it is how Windows gets it (requirements-windows.txt).
         import libusb_package

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""`scarlett quick`: the command launchers such as Vorssaint run."""
+"""`scarlettcli quick`: the command launchers such as Vorssaint run."""
 
+import os
 import unittest
 from pathlib import Path
 
@@ -93,9 +94,10 @@ class VorssaintScriptTests(unittest.TestCase):
     """The script is only read here: tests never start the tool or post a notification."""
 
     def test_script_switches_on_its_own_and_only_lists_otherwise(self):
-        self.assertEqual(sorted(p.name for p in SCRIPTS.iterdir()), ["scarlett"])
+        self.assertEqual(sorted(p.name for p in SCRIPTS.iterdir() if not p.name.startswith(".")), ["scarlett"])
         path = SCRIPTS / "scarlett"
-        self.assertTrue(path.stat().st_mode & 0o111)
+        if os.name != "nt":  # Windows file systems have no executable bit; git keeps it for the others
+            self.assertTrue(path.stat().st_mode & 0o111)
         text = path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("#!/bin/sh\n"))
         # Typed text after the name runs while typing pauses, so it must reach only the read-only list.

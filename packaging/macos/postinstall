@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Scarlett CLI .pkg: put the command on the PATH. /usr/local/bin is on every Mac's default PATH.
+set -e
+mkdir -p /usr/local/bin
+ln -sf /usr/local/lib/scarlettcli/scarlettcli /usr/local/bin/scarlettcli
+exit 0

@@ -286,7 +286,7 @@ class LoadTests(Sandbox):
         code, out, _ = self.run_cli("load", "Synthetic Linked", "--yes")
         self.assertEqual(code, 0)
         self.assertIn("Not applied: Link inputs 1-2 off -> on", out)
-        self.assertIn("Not applied: LED sleep off (the Scarlett has it on; use: scarlett sleep off)", out)
+        self.assertIn("Not applied: LED sleep off (the Scarlett has it on; use: scarlettcli sleep off)", out)
         self.assertEqual(self.fake.write_commands, [])
 
     def test_a_preset_with_pan_mix_levels_and_split_outputs_loads(self):
