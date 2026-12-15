@@ -32,12 +32,13 @@ class Plan:
     bus: list[tuple[int, dict]] = field(default_factory=list)  # (mono bus, a mix's own level and mute)
     output_split: list[tuple[int, bool]] = field(default_factory=list)  # (output pair, shown as two mono)
     sleep_seconds: int | None = None  # new front panel sleep time, when it changes
+    device: list[tuple[str, bool]] = field(default_factory=list)  # (device switch, on)
 
     @property
     def empty(self) -> bool:
         return not (
             self.settings or self.routing or self.view or self.split or self.mixes or self.bus
-            or self.output_split or self.sleep_seconds is not None
+            or self.output_split or self.sleep_seconds is not None or self.device
         )
 
 
@@ -52,8 +53,12 @@ def _onoff(flag: bool) -> str:
     return "on" if flag else "off"
 
 
-def target_from_state(saved: dict) -> dict:
-    """Turn a file written by `save` (or edited by hand) into a target."""
+def target_from_state(saved: dict, *, device: bool = False) -> dict:
+    """Turn a file written by `save` (or edited by hand) into a target.
+
+    The device-wide switches (standalone, 48V persistence) are not part of a preset: they are taken from the
+    file only for `undo` (device=True), so loading a preset never changes them.
+    """
     if not isinstance(saved, dict) or saved.get("format") != state.STATE_FORMAT:
         raise PlanError("this is not a preset saved by this tool")
     if saved.get("model") not in (None, model.MODEL_NAME):
@@ -62,6 +67,8 @@ def target_from_state(saved: dict) -> dict:
     for key in ("inputs", "input_link", "input_select", "autogain_target", "routing", "mixer_view", "output_split"):
         if key in saved:
             target[key] = saved[key]
+    if device and "device" in saved:
+        target["device"] = saved["device"]
     panel = {k: saved["front_panel"][k] for k in ("brightness", "sleep_seconds") if k in saved.get("front_panel", {})}
     if panel:
         target["front_panel"] = panel
@@ -193,6 +200,20 @@ def build_plan(current: dict, target: dict) -> Plan:
                 f"Front panel: {state.describe_sleep(now_sleep)} -> {state.describe_sleep(wanted)}"
             )
 
+    _DEVICE_WORDS = {"standalone": "Standalone (routing kept without a computer)",
+                     "phantom_persist": "48V remembered at power-on"}
+    for key, wanted in target.get("device", {}).items():
+        if key not in model.DEVICE_SWITCHES:
+            raise PlanError(f"{key!r} is not a device switch")
+        now = current.get("device", {}).get(key)
+        if now is None:
+            raise PlanError(f"this Scarlett does not report {_DEVICE_WORDS[key].lower()}")
+        if bool(wanted) != now:
+            plan.device.append((key, bool(wanted)))
+            plan.lines.append(f"{_DEVICE_WORDS[key]}: {_onoff(now)} -> {_onoff(wanted)}")
+            if key == "phantom_persist" and wanted:
+                plan.cautions.append("48V that is on when the Scarlett powers off will come back on at power-on")
+
     # -- routing --
     try:
         table = {model.dest_id(d): model.source_id(s) for d, s in current["routing"].items()}
@@ -305,6 +326,8 @@ def apply_plan(client: ScarlettClient, plan: Plan) -> None:
         client.set_setting(name, index, value)
     if plan.sleep_seconds is not None:
         client.set_sleep_time(plan.sleep_seconds)
+    for key, on in plan.device:
+        client.set_device_switch(key, on)
     if plan.routing is not None:
         client.set_mux(plan.routing)
     for pair, split in plan.output_split:
@@ -349,7 +372,8 @@ def _settable(state_dict: dict) -> dict:
         else:
             flat[path] = value
 
-    for key in ("inputs", "input_link", "input_select", "autogain_target", "routing", "mixer", "output_split"):
+    for key in ("inputs", "input_link", "input_select", "autogain_target", "routing", "mixer", "output_split",
+                "device"):
         if key in state_dict:
             walk(state_dict[key], key)
     view = state_dict.get("mixer_view", {})
@@ -382,7 +406,8 @@ def _describe_path(path: str) -> str:
     return {"input_link": "Link inputs 1-2", "input_select": "Selected input",
             "autogain_target/mean": "Auto gain mean target", "autogain_target/peak": "Auto gain peak target",
             "front_panel/brightness": "Front panel brightness",
-            "front_panel/sleep_seconds": "Front panel sleep time (seconds)"}.get(path, path)
+            "front_panel/sleep_seconds": "Front panel sleep time (seconds)",
+            "device/standalone": "Standalone", "device/phantom_persist": "48V remembered at power-on"}.get(path, path)
 
 
 def _show(value) -> str:
@@ -409,6 +434,7 @@ def side_effects(before: dict, after: dict, plan: Plan) -> list[str]:
         prefixes.append("output_split/")
     if plan.sleep_seconds is not None:
         intended.add("front_panel/sleep_seconds")
+    intended.update(f"device/{key}" for key, _on in plan.device)
     old, new = _settable(before), _settable(after)
     lines = []
     for path in sorted(set(old) | set(new)):

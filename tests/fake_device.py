@@ -71,6 +71,11 @@ def synthetic_devmap(product_name: str = model.MODEL_NAME) -> dict:
     add("brightness", "eBrightnessMode", None, 36, None, True)
     add("frontPanelSleep", "bool", None, 37, None, True)
     add("frontPanelSleepTime", "uint32", None, 38)
+    add("inputTRSPresent", "uint8", [4], None, 0x10000000)
+    add("enableStandalone", "uint8")
+    add("enablePhantomPersist", "uint8")
+    add("powerCycleCounter", "uint32")
+    add("totalSecondsCounter", "uint32")
 
     def field(type_, offset):
         return {"type": type_, "offset": offset, "size": 1, "array-shape": None}
@@ -140,6 +145,17 @@ class FakeScarlett:
         self.devmap_blob = base64.b64encode(zlib.compress(json.dumps(self.devmap_data).encode()))
         self.closed = False
 
+        # Flash: (name, size) per segment, as the real 4i4 lists them; contents start as 0x5a filler.
+        self.segments = [("App_Gold", 0x40000), ("App_Upgrade", 0x40000), ("App_Disk", 0x30000),
+                         ("App_Env", 0x10000), ("App_Settings", 0x40000)]
+        self.flash = {i: bytearray(b"\x5a" * 64) for i in range(len(self.segments))}
+        self.erased: list[str] = []  # segment names, in the order they were erased
+        self._erasing: dict[int, int] = {}  # segment -> GET_ERASE polls left before it reports done
+        self.erase_polls = 3
+        self.rebooted = False
+        self.firmware_after_reboot: int | None = None  # what it comes back running (None: the same)
+        self.config_saves = 0
+
         # What the client did.
         self.commands: list[tuple[int, bytes]] = []
         self.violations: list[str] = []
@@ -150,6 +166,8 @@ class FakeScarlett:
         self.ack_extra_bits = 0
         self.noise_before_ack: list[bytes] = []
         self.reply_error = 0
+        self.refuse_commands: dict[int, int] = {}  # command -> how many of it succeed before each is refused
+        self.disconnect_on_reboot = False  # REBOOT: no acknowledgement, as when the real device leaves USB at once
         self.reply_wrong_seq = False
         self.reply_short = False
 
@@ -182,6 +200,11 @@ class FakeScarlett:
         self.poke("frontPanelSleep", [1])
         self.poke("frontPanelSleepTime", [600])
         self.poke("mixerSplitToMono", [1, 1, 0, 0, 0])
+        self.poke("inputTRSPresent", [0, 1, 0, 0])
+        self.poke("enableStandalone", [1])
+        self.poke("enablePhantomPersist", [0])
+        self.poke("powerCycleCounter", [12])
+        self.poke("totalSecondsCounter", [7200 * 3])
 
         a, m, p = model.PORT_ANALOGUE, model.PORT_MIX, model.PORT_PCM
         # Outputs 1-2 and headphones from Mix A, 3-4 from Mix B, loopback from Mix C.
@@ -273,12 +296,18 @@ class FakeScarlett:
                 self.violations.append(f"seq {seq}, expected {self._expected_seq}")
             self._expected_seq = (seq + 1) & 0xFFFF
 
-        body = self._handle(cmd, payload)
+        refused = cmd in self.refuse_commands and self.refuse_commands[cmd] <= 0
+        if cmd in self.refuse_commands:
+            self.refuse_commands[cmd] -= 1
+        error = 1 if refused else self.reply_error
+        body = b"" if refused else self._handle(cmd, payload)  # a refused command changes nothing
         reply_seq = 0 if is_init else seq
         if self.reply_wrong_seq:
             reply_seq = (seq + 7) & 0xFFFF
-        self._pending = protocol.build_response(cmd, reply_seq, body, error=self.reply_error)
+        self._pending = protocol.build_response(cmd, reply_seq, body, error=error)
         self._notifications.extend(self.noise_before_ack)
+        if cmd == protocol.REBOOT and self.disconnect_on_reboot:
+            return
         if not self.suppress_ack:
             self._notifications.append(_ack(self.ack_extra_bits))
 
@@ -349,6 +378,44 @@ class FakeScarlett:
                 dest, source = model.decode_mux_entry(entry)
                 self.mux[dest] = source
             return b""
+        if cmd == protocol.INFO_FLASH:
+            return struct.pack("<II8x", sum(size for _n, size in self.segments), len(self.segments))
+        if cmd == protocol.INFO_SEGMENT:
+            (number,) = struct.unpack("<I", payload)
+            name, size = self.segments[number]
+            return struct.pack("<II16s", size, 0, name.encode())
+        if cmd == protocol.ERASE_SEGMENT:
+            number, pad = struct.unpack("<II", payload)
+            if pad or not 1 <= number <= 4:
+                self.violations.append(f"ERASE_SEGMENT of segment {number}")
+                return b""
+            self.erased.append(self.segments[number][0])
+            self.flash[number] = bytearray()
+            self._erasing[number] = self.erase_polls
+            return b""
+        if cmd == protocol.GET_ERASE:
+            number, _pad = struct.unpack("<II", payload)
+            left = self._erasing.get(number, 0)
+            if left <= 0:
+                return bytes([0xFF])
+            self._erasing[number] = left - 1
+            return bytes([self.erase_polls - left + 1])
+        if cmd == protocol.WRITE_SEGMENT:
+            number, offset, pad = struct.unpack_from("<III", payload)
+            data = payload[12:]
+            if self._erasing.get(number, 0) > 0:
+                self.violations.append("WRITE_SEGMENT before the erase finished")
+            if self.segments[number][0] != "App_Upgrade" or pad or len(payload) > 1024:
+                self.violations.append(f"bad WRITE_SEGMENT to segment {number}")
+            if offset != len(self.flash[number]):
+                self.violations.append(f"WRITE_SEGMENT at {offset}, expected {len(self.flash[number])}")
+            self.flash[number][offset : offset + len(data)] = data
+            return b""
+        if cmd == protocol.REBOOT:
+            self.rebooted = True
+            if self.firmware_after_reboot is not None:
+                self.firmware = self.firmware_after_reboot
+            return b""
         self.violations.append(f"unknown command 0x{cmd:08x}")
         return b""
 
@@ -412,5 +479,8 @@ class FakeScarlett:
                         self.memory[gain] -= 6
                     elif not value:
                         self.memory[gain] = min(model.GAIN_MAX, self.memory[gain] + 6)
+            return
+        if activate == model.CONFIG_SAVE_ACTIVATE:
+            self.config_saves += 1
             return
         self.violations.append(f"unknown activate value {activate}")

@@ -42,20 +42,31 @@ SET_DATA = 0x00800001
 DATA_CMD = 0x00800002
 INFO_DEVMAP = 0x0080000C
 GET_DEVMAP = 0x0080000D
+# Firmware and flash (used only by the firmware, reset and reboot commands).
+REBOOT = 0x00000003
+INFO_FLASH = 0x00004000
+INFO_SEGMENT = 0x00004001
+ERASE_SEGMENT = 0x00004002
+GET_ERASE = 0x00004003
+WRITE_SEGMENT = 0x00004004
 
 # Commands that only read. Anything else changes the device.
 READ_COMMANDS = frozenset(
-    {INIT_1, INIT_2, GET_METER, GET_MIX, GET_MUX, GET_SYNC, GET_DATA, INFO_DEVMAP, GET_DEVMAP}
+    {INIT_1, INIT_2, GET_METER, GET_MIX, GET_MUX, GET_SYNC, GET_DATA, INFO_DEVMAP, GET_DEVMAP,
+     INFO_FLASH, INFO_SEGMENT, GET_ERASE}
 )
 
 # Commands that change settings (all reversible by writing the old value back).
 WRITE_COMMANDS = frozenset({SET_MIX, SET_MUX, SET_DATA, DATA_CMD})
 
-# Deliberately not defined anywhere in this tool: REBOOT, the flash commands
-# (INFO_FLASH, INFO_SEGMENT, ERASE_SEGMENT, GET_ERASE, WRITE_SEGMENT,
-# READ_SEGMENT) and the NVRAM save. The client refuses any command not in
-# READ_COMMANDS or WRITE_COMMANDS.
-ALLOWED_COMMANDS = READ_COMMANDS | WRITE_COMMANDS
+# Commands that restart the device or erase or write its flash. The client sends them only
+# when it was opened for flash work (the firmware, reset and reboot commands), and only to
+# the two flash segments the Linux driver allows: App_Settings and App_Upgrade. The factory
+# image (App_Gold) is never touched. READ_SEGMENT is not used.
+FLASH_COMMANDS = frozenset({REBOOT, ERASE_SEGMENT, WRITE_SEGMENT})
+
+# The client refuses any command not in one of these lists.
+ALLOWED_COMMANDS = READ_COMMANDS | WRITE_COMMANDS | FLASH_COMMANDS
 
 COMMAND_NAMES = {
     INIT_1: "INIT_1",
@@ -71,6 +82,12 @@ COMMAND_NAMES = {
     DATA_CMD: "DATA_CMD",
     INFO_DEVMAP: "INFO_DEVMAP",
     GET_DEVMAP: "GET_DEVMAP",
+    REBOOT: "REBOOT",
+    INFO_FLASH: "INFO_FLASH",
+    INFO_SEGMENT: "INFO_SEGMENT",
+    ERASE_SEGMENT: "ERASE_SEGMENT",
+    GET_ERASE: "GET_ERASE",
+    WRITE_SEGMENT: "WRITE_SEGMENT",
 }
 
 _HEADER = struct.Struct("<IHHII")  # cmd, size, seq, error, pad

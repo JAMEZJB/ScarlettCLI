@@ -36,8 +36,16 @@ def _whole(text: str, what: str) -> int:
 
 _INPUT_HELP = (
     "Examples: input 1 gain 30 | input 1 48v on | input 2 air presence | input 1 level inst | "
-    "input 1 safe on | input 3 boost 6 | input link on | input select 2"
+    "input 1 safe on | input 3 boost 6 | input link on | input select 2. Several at once: "
+    "input 2 48v on air presence. Flip one: input 2 48v toggle. Relative gain: input 1 gain +3"
 )
+
+
+def _flip(value: str, now: bool, what: str) -> bool:
+    """on/off, or `toggle` for the opposite of what the Scarlett has now."""
+    if value.lower() in ("toggle", "flip", "switch"):
+        return not now
+    return names.parse_on_off(value, what)
 _AIR_WORDS = {"off": "off", "presence": "presence", "on": "presence", "drive": "presence+drive",
               "presence+drive": "presence+drive", "harmonic": "presence+drive"}
 
@@ -52,7 +60,7 @@ def input_edit(current: dict, words: list[str]) -> dict:
         if head == "link":
             if len(words) != 2:
                 raise EditError("usage: input link on|off")
-            target["input_link"] = names.parse_on_off(words[1], "link")
+            target["input_link"] = _flip(words[1], current["input_link"], "link")
             target["apply_link"] = True
             return target
         if head == "select":
@@ -70,6 +78,7 @@ def input_edit(current: dict, words: list[str]) -> dict:
             raise EditError(f"give each setting a value. {_INPUT_HELP}")
         wanted: dict = {}
         preamp = number <= model.PREAMP_INPUTS
+        now = current.get("inputs", {}).get(str(number), {})
         for key, value in zip(settings[0::2], settings[1::2]):
             key = key.lower()
             if key in ("boost", "lineboost", "line-boost"):
@@ -83,30 +92,67 @@ def input_edit(current: dict, words: list[str]) -> dict:
             if not preamp:
                 raise EditError(f"input {number} is a line input; the only setting it has is boost (0, 6 or 12)")
             if key == "gain":
-                gain = _whole(value, "gain")
+                if value[:1] in "+-" and len(value) > 1:
+                    gain = now.get("gain", 0) + _whole(value, "gain")
+                    gain = max(0, min(model.GAIN_MAX, gain))
+                else:
+                    gain = _whole(value, "gain")
                 if not 0 <= gain <= model.GAIN_MAX:
                     raise EditError(f"gain is 0 to {model.GAIN_MAX} dB")
                 wanted["gain"] = gain
             elif key in ("48v", "phantom"):
-                wanted["phantom"] = names.parse_on_off(value, "48V")
+                wanted["phantom"] = _flip(value, bool(now.get("phantom")), "48V")
             elif key == "air":
+                if value.lower() in ("toggle", "flip", "switch"):
+                    wanted["air"] = "off" if now.get("air", "off") != "off" else "presence"
+                    continue
                 if value.lower() not in _AIR_WORDS:
                     raise EditError("air is off, presence or drive (presence and drive together)")
                 wanted["air"] = _AIR_WORDS[value.lower()]
             elif key in ("level", "mode"):
+                if value.lower() in ("toggle", "flip", "switch"):
+                    wanted["level"] = "line" if now.get("level") == "inst" else "inst"
+                    continue
                 if value.lower() not in model.LEVEL_NAMES:
                     raise EditError("level is line or inst")
                 wanted["level"] = value.lower()
             elif key == "inst":
-                wanted["level"] = "inst" if names.parse_on_off(value, "inst") else "line"
+                wanted["level"] = "inst" if _flip(value, now.get("level") == "inst", "inst") else "line"
             elif key in ("safe", "clipsafe", "clip-safe"):
-                wanted["safe"] = names.parse_on_off(value, "Safe")
+                wanted["safe"] = _flip(value, bool(now.get("safe")), "Safe")
             else:
                 raise EditError(f"{key!r} is not a setting of input {number}. {_INPUT_HELP}")
         target["inputs"] = {str(number): wanted}
         return target
     except names.UnknownName as exc:
         raise EditError(str(exc)) from exc
+
+
+# --- device-wide switches -------------------------------------------------------
+
+_DEVICE_KEYS = {"standalone": "standalone", "phantom-persist": "phantom_persist", "48v-persist": "phantom_persist",
+                "phantom_persist": "phantom_persist", "persist": "phantom_persist"}
+_DEVICE_HELP = "Examples: device standalone on | device phantom-persist off | device standalone toggle"
+
+
+def device_edit(current: dict, words: list[str]) -> dict:
+    """`device standalone on`, `device phantom-persist off`."""
+    if len(words) < 2 or len(words) % 2:
+        raise EditError(f"say which switch and on, off or toggle. {_DEVICE_HELP}")
+    target = _target("device " + " ".join(words))
+    wanted = {}
+    try:
+        for key, value in zip(words[0::2], words[1::2]):
+            field = _DEVICE_KEYS.get(key.lower())
+            if field is None:
+                raise EditError(f"{key!r} is not a device switch. {_DEVICE_HELP}")
+            if field not in current.get("device", {}):
+                raise EditError(f"this Scarlett does not report {key}")
+            wanted[field] = _flip(value, current["device"][field], key)
+    except names.UnknownName as exc:
+        raise EditError(str(exc)) from exc
+    target["device"] = wanted
+    return target
 
 
 # --- mixer ------------------------------------------------------------------
@@ -226,6 +272,92 @@ def mix_edit(current: dict, words: list[str]) -> dict:
         return target
     except names.UnknownName as exc:
         raise EditError(str(exc)) from exc
+
+
+# --- direct monitoring ------------------------------------------------------
+# The 4i4 has no Direct Monitor button: hearing the inputs with no delay means putting
+# Analogue 1 and 2 into the mix that feeds the headphones (Focusrite's user guide).
+
+MONITOR_MODES = ("off", "mono", "stereo")
+_MONITOR_HELP = "Examples: monitor mono | monitor stereo | monitor off | monitor stereo mix B | monitor mono -6"
+
+
+def monitor_mix(current: dict) -> str | None:
+    """The stereo mix that feeds the headphones, or None if they are fed straight from something else."""
+    source = current.get("routing", {}).get("Headphone L", "")
+    for name in model.STEREO_MIX_NAMES:
+        if source.startswith(name):
+            return name
+    return None
+
+
+def headphone_source(current: dict) -> str:
+    return current.get("routing", {}).get("Headphone L", "") or "nothing"
+
+
+def monitor_mode(current: dict, mix_name: str | None = None) -> str:
+    """off, mono, stereo or "custom", read from how Analogue 1 and 2 sit in the mix."""
+    mix_name = mix_name or monitor_mix(current)
+    if mix_name is None:
+        return "off"
+    mix = current["mixer_view"]["mixes"][mix_name]
+    a, b = mix["Analogue 1"], mix["Analogue 2"]
+    heard = [c["level"] > model.MIXER_VIEW_OFF and not c["effective_mute"] for c in (a, b)]
+    if not any(heard):
+        return "off"
+    if not all(heard) or a["level"] != b["level"]:
+        return "custom"
+    pans = (model.stored_to_pan(a["pan"]), model.stored_to_pan(b["pan"]))
+    if pans == (0, 0):
+        return "mono"
+    if pans == (-100, 100):
+        return "stereo"
+    return "custom"
+
+
+def monitor_edit(current: dict, words: list[str]) -> dict:
+    """`monitor mono|stereo|off [mix B] [level dB]`: hear inputs 1 and 2 directly."""
+    if not words or words[0].lower() not in MONITOR_MODES:
+        raise EditError(f"say off, mono or stereo. {_MONITOR_HELP}")
+    mode = words[0].lower()
+    mix_name, level = monitor_mix(current), 0
+    rest = words[1:]
+    try:
+        while rest:
+            if rest[0].lower() == "mix" and len(rest) > 1:
+                mix_name, rest = model.STEREO_MIX_NAMES[names.parse_mix(rest[1])], rest[2:]
+            elif rest[0].lower() == "level" and len(rest) > 1:
+                level, rest = _level(rest[1]), rest[2:]
+            else:
+                try:
+                    mix_name, rest = model.STEREO_MIX_NAMES[names.parse_mix(rest[0])], rest[1:]
+                except names.UnknownName:
+                    level, rest = _level(rest[0]), rest[1:]
+    except names.UnknownName as exc:
+        raise EditError(str(exc)) from exc
+    if mix_name is None:
+        # Never guess: a mix that does not feed the headphones may feed the speakers, and a live mic there feeds back.
+        raise EditError(
+            f"the headphones are not fed by a mix (they play {headphone_source(current)}), so it is not clear which "
+            "mix to use. Name one, for example: monitor " + mode + " mix B"
+        )
+    view = copy.deepcopy(current["mixer_view"])
+    target = _target("monitor " + " ".join(words))
+    target["mixer_view"] = view
+    mix = view["mixes"][mix_name]
+    if mode != "off":
+        # Each input gets its own fader, so the pair is shown split, as in Focusrite Control 2.
+        view["split_to_mono"]["Analogue 1-2"] = True
+    for ch, pan in (("Analogue 1", -100), ("Analogue 2", 100)):
+        c = mix[ch]
+        if mode == "off":
+            c["level"], c["pan"] = model.MIXER_VIEW_OFF, 0
+        else:
+            c["level"] = level
+            c["pan"] = model.pan_to_stored(0 if mode == "mono" else pan)
+            c["mute"] = c["solo"] = False
+    _refresh_solo(mix)
+    return target
 
 
 # --- routing ----------------------------------------------------------------

@@ -19,7 +19,7 @@ import time
 import zlib
 from typing import Protocol
 
-from . import model, protocol
+from . import flash, model, protocol
 from .devmap import DeviceMap, DeviceMapError, Member
 
 ACK_TIMEOUT_S = 1.0
@@ -48,6 +48,10 @@ class DeviceError(Exception):
     """The device did not behave as the protocol expects."""
 
 
+class NoAckError(DeviceError):
+    """The device did not acknowledge a command in time (it went away, or is busy)."""
+
+
 class UntestedFirmwareError(ReadOnlyError):
     """A change was asked of a firmware version this tool has not been proven on."""
 
@@ -63,9 +67,17 @@ def untested_firmware_message(firmware: int | None) -> str:
 
 
 class ScarlettClient:
-    def __init__(self, transport: Transport, *, allow_writes: bool = False, allow_untested_firmware: bool = False):
+    def __init__(
+        self,
+        transport: Transport,
+        *,
+        allow_writes: bool = False,
+        allow_untested_firmware: bool = False,
+        allow_flash: bool = False,
+    ):
         self._transport = transport
         self._allow_writes = allow_writes
+        self._allow_flash = allow_flash and allow_writes
         self._allow_untested_firmware = allow_untested_firmware
         self._seq = 0
         self._started = False
@@ -141,12 +153,26 @@ class ScarlettClient:
             if self._transport.read_notification(0.02) is None:
                 return
 
+    def wait_for_change(self, timeout_s: float) -> int:
+        """Wait up to timeout_s for the device to announce a change; return its notification bits (0 if none)."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 0
+            packet = self._transport.read_notification(remaining)
+            if packet is None:
+                return 0
+            mask = (protocol.decode_notification(packet) or 0) & ~protocol.NOTIFY_ACK
+            if mask:
+                return mask
+
     def _wait_ack(self, cmd: int) -> None:
         deadline = time.monotonic() + ACK_TIMEOUT_S
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise DeviceError(f"{protocol.command_name(cmd)}: no acknowledgement from the device")
+                raise NoAckError(f"{protocol.command_name(cmd)}: no acknowledgement from the device")
             packet = self._transport.read_notification(remaining)
             if packet is None:
                 continue
@@ -160,8 +186,14 @@ class ScarlettClient:
     def _command(self, cmd: int, payload: bytes = b"", resp_size: int = 0) -> bytes:
         if cmd not in protocol.ALLOWED_COMMANDS:
             raise ReadOnlyError(f"command 0x{cmd:08x} is not one this tool ever sends")
-        # A write needs a started client on a proven firmware, or the explicit override.
-        if cmd in protocol.WRITE_COMMANDS and not (self._started and self.firmware_proven) and not self._allow_untested_firmware:
+        if cmd in protocol.FLASH_COMMANDS and not self._allow_flash:
+            raise ReadOnlyError(
+                f"{protocol.command_name(cmd)} restarts the device or changes its flash, and this session was not "
+                "opened for that"
+            )
+        # A write, a flash command or a restart needs a started client on a proven firmware, or the explicit override.
+        changes = cmd in protocol.WRITE_COMMANDS or cmd in protocol.FLASH_COMMANDS
+        if changes and not (self._started and self.firmware_proven) and not self._allow_untested_firmware:
             raise UntestedFirmwareError(untested_firmware_message(self.firmware))
         if cmd in protocol.WRITE_COMMANDS and not self._allow_writes:
             raise ReadOnlyError(
@@ -279,6 +311,76 @@ class ScarlettClient:
         except (binascii.Error, zlib.error, UnicodeDecodeError) as exc:
             raise DeviceError(f"could not decode the device map: {exc}") from exc
 
+    # -- flash and reboot (only with allow_flash=True) ---------------------
+
+    def flash_segments(self) -> list["flash.Segment"]:
+        """The device's flash segments: number, name, size. Read-only."""
+        self._require_started()
+        info = self._command(protocol.INFO_FLASH, resp_size=16)
+        _size, count = struct.unpack_from("<II", info)
+        if not 1 <= count <= flash.MAX_SEGMENTS:
+            raise DeviceError(f"the device reports {count} flash segments, which this tool does not expect")
+        segments = []
+        for number in range(count):
+            raw = self._command(protocol.INFO_SEGMENT, struct.pack("<I", number), resp_size=24)
+            size, flags = struct.unpack_from("<II", raw)
+            name = raw[8:24].split(b"\0", 1)[0].decode("ascii", "replace")
+            segments.append(flash.Segment(number, name, size, flags))
+        return segments
+
+    def _flash_segment(self, name: str) -> "flash.Segment":
+        if name not in flash.ERASABLE:
+            raise ReadOnlyError(f"the {name} flash segment is never erased or written by this tool")
+        for segment in self.flash_segments():
+            if segment.name == name:
+                if not flash.SEGMENT_MIN <= segment.number <= flash.SEGMENT_MAX:
+                    raise DeviceError(f"the {name} segment is at an unexpected place ({segment.number})")
+                return segment
+        raise DeviceError(f"the device has no {name} flash segment")
+
+    def erase_segment(self, name: str, *, progress=None, sleep=time.sleep) -> None:
+        """Erase App_Settings or App_Upgrade and wait for it to finish (usually under 3 s)."""
+        segment = self._flash_segment(name)
+        request = struct.pack("<II", segment.number, 0)
+        self._command(protocol.ERASE_SEGMENT, request)
+        last = 0
+        for _ in range(flash.ERASE_POLLS):
+            sleep(flash.ERASE_POLL_S)
+            (done,) = self._command(protocol.GET_ERASE, request, resp_size=1)
+            if done == flash.ERASE_DONE:
+                if progress:
+                    progress(segment.blocks, segment.blocks)
+                return
+            if done < last:
+                raise DeviceError(f"erasing {name} went backwards ({last} -> {done}); stopped")
+            last = done
+            if progress:
+                progress(max(done - 1, 0), segment.blocks)
+        raise DeviceError(f"erasing {name} did not finish in {flash.ERASE_POLLS * flash.ERASE_POLL_S:.0f} s")
+
+    def write_firmware(self, data: bytes, *, progress=None) -> None:
+        """Write a firmware image into App_Upgrade, which must have just been erased."""
+        segment = self._flash_segment(flash.FIRMWARE_SEGMENT)
+        if not data or len(data) > segment.size:
+            raise DeviceError(f"the firmware is {len(data)} bytes; the {segment.name} segment holds {segment.size}")
+        for offset in range(0, len(data), flash.WRITE_CHUNK):
+            chunk = data[offset : offset + flash.WRITE_CHUNK]
+            self._command(protocol.WRITE_SEGMENT, struct.pack("<III", segment.number, offset, 0) + chunk)
+            if progress:
+                progress(offset + len(chunk), len(data))
+
+    def reboot(self) -> None:
+        """Restart the device. It leaves USB at once, so no proper reply is expected."""
+        self._require_started()
+        try:
+            self._command(protocol.REBOOT)
+        except NoAckError:  # it restarted before acknowledging
+            pass
+        except Exception as exc:  # the USB link dropped mid-reply, which is what a restart does
+            if type(exc).__name__ != "UsbError" and not isinstance(exc, OSError):
+                raise  # a refused command, or one this session may not send, is a real failure
+        self._started = False
+
     # -- writes (only with allow_writes=True) -------------------------------
 
     # Settings stored as plain data that this tool may write directly.
@@ -290,10 +392,12 @@ class ScarlettClient:
         model.SETTING_FP_SLEEP_TIME,
     )
 
-    def _set_data(self, offset: int, data: bytes) -> None:
+    def _set_data(self, offset: int, data: bytes, extra: tuple[int, int] | None = None) -> None:
         """Write bytes into the data space, but only where this tool is meant to."""
         value_offset, index_offset = self.devmap.parameter_buffer
         allowed = [(value_offset, value_offset + 1), (index_offset, index_offset + 1)]
+        if extra:
+            allowed.append(extra)
         for name in self._DIRECT_WRITE_SETTINGS:
             member = self._member(name)
             allowed.append((member.offset, member.offset + member.size))
@@ -338,6 +442,22 @@ class ScarlettClient:
         self._set_data(index_offset, bytes([index]))
         self._set_data(value_offset, bytes([1 if run else 0]))
         self._command(protocol.DATA_CMD, struct.pack("<I", member.activate))
+
+    def set_device_switch(self, key: str, on: bool) -> None:
+        """Standalone mode or 48V persistence: write the flag, then ask the device to save its settings.
+
+        DATA_CMD 6 (save settings) is how the Linux driver stores these switches on 3rd Gen models. It offers no
+        such switches on 4th Gen and never sends 6 there: on 4th Gen this step is this tool's own, proven only on
+        firmware 2452, and not yet checked across a power cycle.
+        """
+        name = model.DEVICE_SWITCHES.get(key)
+        if name is None:
+            raise ReadOnlyError(f"{key} is not a device switch this tool changes")
+        member = self._member(name)
+        if member.pbuf or member.activate is not None or member.elem_size != 1 or member.count != 1:
+            raise ReadOnlyError(f"{name} is not stored the way this tool expects")
+        self._set_data(member.offset, bytes([1 if on else 0]), extra=(member.offset, member.offset + 1))
+        self._command(protocol.DATA_CMD, struct.pack("<I", model.CONFIG_SAVE_ACTIVATE))
 
     def set_output_split(self, pair: int, split: bool) -> None:
         """Whether Focusrite Control 2 shows an output pair as two mono outputs."""

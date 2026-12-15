@@ -17,9 +17,11 @@ The mixer appears twice, because the device holds it twice:
 
 from __future__ import annotations
 
+import copy
 import math
 import struct
 
+from . import labels as labels_mod
 from . import model
 from .client import ScarlettClient
 
@@ -190,6 +192,9 @@ def mixes_match(a: list[list[int]], b: list[list[int]]) -> bool:
 
 def read_state(client: ScarlettClient) -> dict:
     """Read all settings. Sends only read commands."""
+    simulated = getattr(client, "simulated_state", None)
+    if simulated is not None:  # --from FILE: a saved state stands in for the device
+        return copy.deepcopy(simulated)
     get = client.get_setting
 
     level = get(model.SETTING_LEVEL)
@@ -271,6 +276,22 @@ def read_state(client: ScarlettClient) -> dict:
             for i in range(model.PREAMP_INPUTS)
         ],
     }
+    status = state["status"]
+    if client.has_setting(model.SETTING_JACKS):
+        # A jack (TRS/TS) plug in each input socket; an XLR plug does not count.
+        status["jack_plugged"] = {str(i + 1): bool(v) for i, v in enumerate(get(model.SETTING_JACKS))}
+    if client.has_setting(model.SETTING_POWER_CYCLES):
+        status["power_cycles"] = get(model.SETTING_POWER_CYCLES)[0]
+    if client.has_setting(model.SETTING_SECONDS_ON):
+        status["hours_powered"] = get(model.SETTING_SECONDS_ON)[0] // 3600
+    # Device-wide switches, kept apart from presets: Focusrite Control 2 presets do not hold them.
+    device = {}
+    if client.has_setting(model.SETTING_STANDALONE):
+        device["standalone"] = bool(get(model.SETTING_STANDALONE)[0])
+    if client.has_setting(model.SETTING_PHANTOM_PERSIST):
+        device["phantom_persist"] = bool(get(model.SETTING_PHANTOM_PERSIST)[0])
+    if device:
+        state["device"] = device
     return state
 
 
@@ -324,15 +345,17 @@ def describe_channel(c: dict) -> str:
 
 def format_inputs(state: dict) -> list[str]:
     out = ["Inputs"]
+    names = state.get("labels")
     for number, inp in state.get("inputs", {}).items():
+        label = f'  "{names[f"Analogue {number}"]}"' if names and f"Analogue {number}" in names else ""
         if "gain" in inp:
             out.append(
                 f"  {number}: {inp['level']:<4}  gain {inp['gain']:>2} dB  "
                 f"48V {'on ' if inp['phantom'] else 'off'}  air {inp['air']:<14}  "
-                f"safe {'on ' if inp['safe'] else 'off'}  autogain {'on' if inp['autogain'] else 'off'}"
+                f"safe {'on ' if inp['safe'] else 'off'}  autogain {'on' if inp['autogain'] else 'off'}{label}"
             )
         else:
-            out.append(f"  {number}: line  boost {inp.get('line_boost')} dB")
+            out.append(f"  {number}: line  boost {inp.get('line_boost')} dB{label}")
     target = state.get("autogain_target", {})
     out.append(
         f"  Link 1-2: {'on' if state.get('input_link') else 'off'}   "
@@ -347,9 +370,11 @@ def format_inputs(state: dict) -> list[str]:
 
 def format_routing(state: dict, *, hardware: bool = False) -> list[str]:
     out = ["Routing (destination <- source)"]
+    names = state.get("labels")
+    width = max([15] + [len(labels_mod.tag(d, names)) for d in state.get("routing", {})])
     for dest, source in state.get("routing", {}).items():
         if hardware or not dest.startswith(("Mixer Input", "DSP Input")):
-            out.append(f"  {dest:<15} <- {source}")
+            out.append(f"  {labels_mod.tag(dest, names):<{width}} <- {labels_mod.tag_mix_source(source, names)}")
     mono = [name for name, on in state.get("output_split", {}).items() if on]
     if mono:
         out.append(f"  Shown as two mono outputs in Focusrite Control 2: {', '.join(mono)}")
@@ -361,15 +386,20 @@ def format_mixer(state: dict, *, hardware: bool = False) -> list[str]:
     view = state.get("mixer_view")
     if view:
         out.append("Mixer (as Focusrite Control 2 shows it; channels that are off are left out)")
+        names = state.get("labels")
         for mix_name, channels in view["mixes"].items():
-            live = [f"{name} {describe_channel(c)}" for name, c in channels.items() if c["level"] > model.MIXER_VIEW_OFF]
+            live = [
+                f"{labels_mod.tag(name, names)} {describe_channel(c)}"
+                for name, c in channels.items() if c["level"] > model.MIXER_VIEW_OFF
+            ]
             try:
                 bus = view_mix_levels(view)[mix_name]
                 own = [] if bus["level"] == 0 else [f"level {describe_level(bus['level'])}"]
                 own += ["muted"] if bus["mute"] else []
             except UnsupportedMixError:
                 own = ["own level not understood"]
-            label = f"{mix_name} ({', '.join(own)})" if own else mix_name
+            shown = labels_mod.tag(mix_name, names)
+            label = f"{shown} ({', '.join(own)})" if own else shown
             out.append(f"  {label}: " + ("; ".join(live) if live else "nothing"))
         mono = [name for name, on in view["split_to_mono"].items() if on]
         out.append(f"  Split to mono: {', '.join(mono) if mono else 'none'}")
@@ -389,6 +419,14 @@ def format_mixer(state: dict, *, hardware: bool = False) -> list[str]:
     return out
 
 
+def describe_autogain_status(name: str) -> str:
+    """The device's name for an Auto Gain result, in words."""
+    if name == "Running":
+        return "running now"
+    raw = model.AUTOGAIN_STATUS_NAMES.index(name) - 1 if name in model.AUTOGAIN_STATUS_NAMES else None
+    return model.AUTOGAIN_RESULTS.get(raw, (None, name))[1]
+
+
 def format_state(state: dict, *, hardware: bool = False) -> str:
     """Human-readable summary of a state dictionary."""
     out: list[str] = []
@@ -401,7 +439,23 @@ def format_state(state: dict, *, hardware: bool = False) -> str:
             f"Headphone knob: {status.get('headphone_knob_db')} dB"
         )
         if status.get("msd_mode"):
-            out.append("The device is in mass-storage (MSD) mode: other settings are not active.")
+            out.append("The device is in Easy Start (mass-storage) mode: other settings are not active.")
+        jacks = [n for n, plugged in status.get("jack_plugged", {}).items() if plugged]
+        if "jack_plugged" in status:
+            out.append(f"Jack plugged in: {', '.join('input ' + n for n in jacks) if jacks else 'none'} (XLR plugs are not detected)")
+        if status.get("autogain_status"):
+            out.append("Last Auto Gain: " + "; ".join(
+                f"input {i + 1} {describe_autogain_status(s)}" for i, s in enumerate(status["autogain_status"])))
+    device = state.get("device", {})
+    if device:
+        words = []
+        if "standalone" in device:
+            words.append(f"Standalone (keeps routing without a computer): {'on' if device['standalone'] else 'off'}")
+        if "phantom_persist" in device:
+            words.append(f"48V remembered at power-on: {'on' if device['phantom_persist'] else 'off'}")
+        out.append("   ".join(words))
+    if "power_cycles" in status or "hours_powered" in status:
+        out.append(f"Powered on {status.get('power_cycles', '?')} times, about {status.get('hours_powered', '?')} hours in all")
     for section in (format_inputs(state), format_routing(state, hardware=hardware), format_mixer(state, hardware=hardware)):
         if section:
             out.append("")

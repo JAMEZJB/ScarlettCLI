@@ -1,11 +1,13 @@
 # Scarlett CLI
 
 Control a Focusrite Scarlett 4i4 4th Gen from the command line: load the presets Focusrite Control 2 has saved,
-switch between two of them with one command, and change single settings (gain, 48V, Air, mixer, routing) without
-opening the app. An unofficial tool, not made or supported by Focusrite.
+switch between two of them with one command, change single settings (gain, 48V, Air, mixer, routing, direct
+monitoring), watch the front panel live, and update the firmware or reset the Scarlett, without opening the app.
+An unofficial tool, not made or supported by Focusrite.
 
 - **Proven on:** a Scarlett 4i4 4th Gen with firmware 2452, on macOS. Every command has been run against that
-  real device; Auto Gain only as far as a "too quiet" result and a cancel, not a successful run.
+  real device, except the firmware update, firmware erase and factory reset (tested only against a pretend
+  device); Auto Gain only as far as a "too quiet" result and a cancel, not a successful run.
 - **Windows and Linux:** the tool installs and its tests pass, but it has **never talked to a real Scarlett** on
   either. See "Run from the source" for what is expected to stand in the way on each.
 - **Other models are refused.** On a firmware version other than 2452 the tool reads but refuses to change
@@ -174,6 +176,10 @@ Run from the source, the command is `bin/scarlettcli` (on Windows, `bin\scarlett
 | `diff <name>` | Shows what loading a preset would change. |
 | `save <name>` | Saves the current settings as a preset (a JSON file you can edit). |
 | `delete <name>` | Deletes a preset saved by this tool. Focusrite Control 2's presets are never deleted. |
+| `watch` | Prints each change as it happens (a button or knob on the Scarlett, a jack plugged in, another app) until Ctrl-C. `--json` prints one JSON object per change. |
+| `monitor`, `device` | With nothing after them: whether inputs 1 and 2 are heard directly, and the two device switches. |
+| `name` | Lists your own names for inputs, outputs and mixes (see "Names"). |
+| `firmware` | The firmware the Scarlett runs, its flash segments, and the firmware files found (see "Firmware"). |
 | `devmap` | Prints the Scarlett's own description of itself. |
 | `doctor` | Says what the tool can see on this computer: libusb, the Scarlett, drivers, the app. Sends the Scarlett nothing. |
 
@@ -203,6 +209,8 @@ scarlettcli input 2 air presence         off, presence, or drive (presence and d
 scarlettcli input 1 level inst           line or inst
 scarlettcli input 1 safe on              Clip Safe
 scarlettcli input 1 gain 24 48v on       several settings of one input at once
+scarlettcli input 2 48v toggle           toggle flips 48v, safe, inst, air or level (also: input link toggle)
+scarlettcli input 1 gain +3              a gain starting with + or - moves it from where it is
 scarlettcli input 3 boost 6              line boost on inputs 3 and 4: 0, 6 or 12 dB
 scarlettcli input link on                link inputs 1 and 2
 scarlettcli input select 2               which input the front panel controls
@@ -222,6 +230,13 @@ scarlettcli route headphones "mix b"
 scarlettcli route loopback off
 scarlettcli route split "output 3-4" on  show the pair as mono outputs in the app
 
+scarlettcli monitor stereo               hear inputs 1 and 2 with no delay, 1 left and 2 right
+scarlettcli monitor mono -6              both in the middle, at -6 dB
+scarlettcli monitor off                  stop; add "mix B" to use another mix
+
+scarlettcli device standalone off        stop routing and mixing when no computer is connected
+scarlettcli device phantom-persist on    48V that was on comes back on at power-on
+
 scarlettcli brightness low               front panel: high, medium, low
 scarlettcli sleep on                     front panel lights go out after 10 minutes
 scarlettcli sleep 30m                    or after 90s, 30m or 2h; off keeps them lit
@@ -237,6 +252,18 @@ loses 3 dB on the far side as soon as it leaves the exact centre, which is how F
 The tool waits, prints the old and new gain, and `undo` puts the old gain back. If the signal is too quiet or
 clips, the Scarlett keeps the old gain and the tool says why. Ctrl-C cancels it.
 
+The 4i4 has no Direct Monitor button: `monitor` puts Analogue 1 and 2 into the mix that feeds the headphones,
+as Focusrite's user guide describes. If the headphones play something other than a mix, the tool does not guess
+one: name it (`monitor stereo mix B`), and mind where else that mix goes, since a live mic in a mix that also feeds
+the speakers can feed back. Mind that mix's own level too: if it is above 0 dB the inputs come in that much louder,
+and the change is marked `CAUTION`. `monitor off` takes them out again and centres their pan.
+
+`device` switches have no message of their own on this model: the tool writes the flag and then asks the Scarlett
+to save its settings. That is how the Linux driver stores these switches on 3rd Gen models; it offers no such
+switches on 4th Gen and never sends the save message there, so on 4th Gen this step is this tool's own. It has been
+checked on firmware 2452 only, and not yet across a power cycle. The switches are not part of a preset: `save` leaves
+them out and loading a preset never changes them; `undo` does put them back.
+
 Names are forgiving: case does not matter, `pb` is Playback, `an` is Analogue, `hp` is Headphones, and a pair is
 `1-2`. A stereo pair that is not split to mono moves together, as it does in Focusrite Control 2, so
 `mix A mute "playback 1"` mutes Playback 1 and 2.
@@ -250,6 +277,10 @@ after Air and Safe) and Off.
 - `--dry-run` (or `-n`) before the command shows what it would change and changes nothing:
   `scarlettcli -n route headphones "mix b"`.
 - `--trace` before the command prints every message sent to the Scarlett.
+- `--from FILE` before the command uses a saved state instead of a Scarlett: `show --json` output, a preset saved by
+  `save`, or a backup. Reading commands print what the file holds, and changes are worked out against it and shown,
+  but nothing is sent anywhere. Handy to try commands with no Scarlett plugged in. `watch`, `meters` and the
+  firmware commands need the real thing.
 - `--allow-untested-firmware` before the command allows changes on a firmware version the tool has not been tested
   with. Without it, such a Scarlett can be read but not changed. Use it at your own risk, after a dry run.
 - Before any change the current settings are saved to a backup, which is what `undo` loads. The newest 50 are kept.
@@ -283,9 +314,53 @@ from the Scarlett, `diff` and `load` list it as `Not applied` with the command t
 1-2 from a Focusrite Control 2 preset is also listed as `Not applied`; use `input link on`. A preset saved by this
 tool with `save` does load brightness, sleep and the Auto Gain target.
 
-### Other things to know
+### Names
 
-Never sent, and not present in the code: firmware, flash, reboot and factory-reset commands.
+```text
+scarlettcli name "output 3" Stage left      give an output, input, playback channel or mix your own name
+scarlettcli name "input 1" Vocal mic
+scarlettcli name "output 3"                  remove it
+scarlettcli name                             list them
+```
+
+`show` and the other listings then print `Output 3 "Stage left"`. Names are kept on this computer in
+`labels.json` in the data folder; the Scarlett is not told, and commands still take the usual names.
+
+### Firmware, factory reset and restart
+
+```text
+scarlettcli firmware                 what runs, the flash segments, the firmware files found (changes nothing)
+scarlettcli firmware update          update to the newest firmware file found
+scarlettcli firmware update FILE     update from a particular file
+scarlettcli firmware erase           go back to the firmware the Scarlett left the factory with
+scarlettcli reset                    every setting back to factory defaults; the firmware stays
+scarlettcli reboot                   restart the Scarlett; settings and firmware stay
+```
+
+Firmware files are the `.bin` files Focusrite's firmware is published in for Linux, collected at
+[scarlett2-firmware](https://github.com/geoffreybennett/scarlett2-firmware). Put one in the `firmware` folder in the
+data folder (on Linux `/usr/lib/firmware/scarlett2` is looked in too), or give its path. Before anything is
+written the file's header, length and SHA-256 are checked and its USB product ID must be the 4i4 4th Gen's. An
+older or the same version is refused unless `--allow-older` is added.
+
+An update erases the Scarlett's settings (they go back to factory defaults), writes the new firmware and restarts
+the Scarlett; audio stops until it is back. **Do not unplug it while an update runs.** `update`, `erase` and `reset`
+ask you to type a word to go ahead (UPDATE, ERASE or RESET); `--yes` does not skip it. From a script, add
+`--confirm` and the word instead, and give `update` the firmware file by name. `reboot` asks yes or no (`--yes`
+skips that). Before any of them the current settings are saved to a backup, so `load --file <backup>` can put them
+back afterwards. `-n` shows what would be erased and written without doing it.
+
+Everything that can be checked is checked before the first erase: the file, the Scarlett's flash layout, that the
+image fits, and that the backup was written. On a firmware this tool has not been proven on, these commands are
+refused like every other change unless `--allow-untested-firmware` is put before the command. After the restart the
+tool checks the version it comes back with: an update that comes back on another version, or a reset or restart
+that comes back on a different one, is reported as a failure. If an erase or the write stops part way, the Scarlett
+is not restarted, and the tool says what was finished and how to carry on.
+
+Only two parts of the flash are ever erased: the settings and the updated firmware. The factory firmware is never
+touched, so `firmware erase` always has something to go back to.
+
+### Other things to know
 
 Focusrite Control 2 shows the loaded mutes and levels correctly when it is next opened, but the preset name it
 displays does not change: the app keeps the name of its active preset in its own settings file on the computer, not
@@ -356,9 +431,12 @@ by hash (`requirements-build.lock`).
 
 ## Only tested on
 
-A Scarlett 4i4 4th Gen, firmware 2452, on macOS, where every command has been run against the real device. Auto
+A Scarlett 4i4 4th Gen, firmware 2452, on macOS, where every command has been run against the real device, except as listed here. Auto
 Gain has only been run as far as a "too quiet" result and a cancel, on an input with nothing plugged in; a
-successful Auto Gain run has only been tested against the pretend device the tests use.
+successful Auto Gain run has only been tested against the pretend device the tests use. `reboot` has been
+run on the real Scarlett: it was back in under 4 seconds with its settings kept, apart from the selected input,
+which goes back to input 1. `firmware update`, `firmware erase` and `reset` have only been tested against the
+pretend device; on the real Scarlett only `firmware` (reading the flash layout) and their dry runs have been run.
 On Windows and Linux the tool has never talked to a real Scarlett: see "Run from the source" for what is expected
 to stand in the way on each. Whether settings survive unplugging the Scarlett has not been tested.
 
@@ -368,9 +446,9 @@ to stand in the way on each. Whether settings survive unplugging the Scarlett ha
   that the firmware is untested. Any change is refused with an explanation unless `--allow-untested-firmware` is
   put before the command. Settings are found through the device's own map, so a new firmware may well work, but
   nobody has checked.
-- **Never sent, and not present in the code:** firmware update, flash, reboot, factory reset and the command that
-  saves settings to the device's flash. The tool refuses any command outside a fixed list of reads and setting
-  changes.
+- **Fixed lists of commands.** The tool refuses any command outside a fixed list of reads and setting changes.
+  Restarting the Scarlett and erasing or writing its flash are in a separate list that only `firmware update`,
+  `firmware erase`, `reset` and `reboot` can use, and only for the settings and updated-firmware segments.
 
 ## Reporting a problem
 
@@ -402,7 +480,9 @@ trademarks; they are used here only to say which device and app this tool works 
   Bennett and contributors (GPL-2.0). The USB message format, command numbers, routing IDs and mixer scale used
   here come from it.
 - **Read for reference, no code taken:** [alsa-scarlett-gui](https://github.com/geoffreybennett/alsa-scarlett-gui)
-  (Geoffrey D. Bennett, GPL-3.0-or-later) and
+  and [scarlett2](https://github.com/geoffreybennett/scarlett2) (Geoffrey D. Bennett, GPL-3.0-or-later; the firmware file
+  layout and the order of the firmware steps were learned from them),
+  [Scarlett-Control](https://github.com/Kelvao/Scarlett-Control) (MIT) and
   [scarlett-mixcontrol-1stgen](https://github.com/MarecekW/scarlett-mixcontrol-1stgen) (MIT).
 - **Dependencies** (not included in this repository; installed by pip or your package manager, and built into
   the downloads, whose extra contents and licences are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)):

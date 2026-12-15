@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable, TextIO
 
-from . import __version__, edits, fc2, model, paths, plan, state, system
+from . import __version__, edits, fc2, flash, labels, model, paths, plan, state, system
 from .client import DeviceError, ReadOnlyError, ScarlettClient, Transport
 
 BACKUPS_KEPT = 50
@@ -39,10 +39,49 @@ def _open_usb() -> Transport:
         raise CliError(str(exc)) from exc
 
 
+def _line_from_terminal(question: str) -> str:
+    if not sys.stdin.isatty():
+        raise CliError(
+            "this has to be confirmed by typing a word and there is no terminal to type it in; run it in a "
+            "terminal. Nothing was changed."
+        )
+    return input(question).strip()
+
+
 def _ask_on_terminal(question: str) -> bool:
     if not sys.stdin.isatty():
         raise CliError("this needs a yes; run it again with --yes to go ahead without being asked")
     return input(question).strip().lower() in ("y", "yes")
+
+
+class SimulatedScarlett:
+    """A saved state (`show --json`, `save`, a backup) standing in for the Scarlett: `--from FILE`.
+
+    Reading commands print what the file holds and changes are worked out against it,
+    but nothing is ever sent anywhere: every change is a dry run.
+    """
+
+    def __init__(self, saved: dict, source: str):
+        if not isinstance(saved, dict) or saved.get("format") != state.STATE_FORMAT:
+            raise CliError(f"{source} is not a state saved by this tool (scarlettcli show --json, save or a backup)")
+        if saved.get("model") not in (None, model.MODEL_NAME):
+            raise CliError(f"{source} is from a {saved.get('model')}, not a {model.MODEL_NAME}")
+        self.simulated_state = saved
+        self.firmware = saved.get("firmware")
+        self.firmware_proven = True
+        self.source = source
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> "SimulatedScarlett":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        pass
+
+    def __getattr__(self, name: str):
+        raise CliError(f"this command needs a real Scarlett; --from {self.source} only stands in for its settings")
 
 
 class Context:
@@ -60,8 +99,14 @@ class Context:
         sleep: Callable[[float], None] | None = None,
         kernel_cards: Callable[[], list[int]] | None = None,
         allow_untested_firmware: bool = False,
+        simulate_from: str | None = None,
+        ask_text: Callable[[str], str] | None = None,
     ):
+        self.ask_text = ask_text or _line_from_terminal
         self.out = out
+        self.simulate_from = simulate_from
+        if simulate_from:
+            dry_run = True
         self.allow_untested_firmware = allow_untested_firmware
         self.err = err
         self.trace = trace
@@ -72,7 +117,14 @@ class Context:
         self._fc2_running = fc2_running or fc2_is_running
         self._kernel_cards = kernel_cards or system.kernel_mixer_cards
 
-    def open_client(self, *, allow_writes: bool = False) -> ScarlettClient:
+    def open_client(self, *, allow_writes: bool = False, allow_flash: bool = False) -> ScarlettClient:
+        if self.simulate_from:
+            try:
+                saved = json.loads(Path(self.simulate_from).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise CliError(f"could not read {self.simulate_from}: {exc}") from exc
+            saved.pop("labels", None) if isinstance(saved, dict) else None
+            return SimulatedScarlett(saved, self.simulate_from)
         if self._fc2_running():
             raise CliError(
                 "Focusrite Control 2 is open. It and this tool cannot both talk to the "
@@ -81,7 +133,8 @@ class Context:
         if self._kernel_cards():  # Linux only: the kernel's own mixer driver has the device
             raise CliError(system.linux_kernel_driver_help())
         client = ScarlettClient(
-            self._connect(), allow_writes=allow_writes, allow_untested_firmware=self.allow_untested_firmware
+            self._connect(), allow_writes=allow_writes, allow_untested_firmware=self.allow_untested_firmware,
+            allow_flash=allow_flash,
         )
         if self.trace:
             client.trace = lambda line: self.err.write(line + "\n")
@@ -142,11 +195,11 @@ def _pick(name: str, available: dict[str, Path]) -> Path | None:
     return available[matches[0]] if len(matches) == 1 else None
 
 
-def _load_file(path: Path) -> dict:
+def _load_file(path: Path, *, device: bool = False) -> dict:
     try:
         if path.suffix.lower() == ".xml":
             return fc2.load_preset(path)
-        return plan.target_from_state(json.loads(path.read_text(encoding="utf-8")))
+        return plan.target_from_state(json.loads(path.read_text(encoding="utf-8")), device=device)
     except (fc2.PresetError, plan.PlanError) as exc:
         raise CliError(str(exc)) from exc
     except (OSError, ValueError) as exc:
@@ -195,9 +248,15 @@ def _build(current: dict, target: dict) -> plan.Plan:
 # --- commands ---------------------------------------------------------------
 
 
+def _labelled(current: dict) -> dict:
+    """The state with your own names attached, for printing (never for presets or plans)."""
+    names = labels.load()
+    return {**current, "labels": names} if names else current
+
+
 def cmd_show(ctx: Context, args: argparse.Namespace) -> int:
     with ctx.open_client() as client:
-        current = state.read_state(client)
+        current = _labelled(state.read_state(client))
     if args.json:
         ctx.print(json.dumps(current, indent=2))
     else:
@@ -225,6 +284,7 @@ def cmd_save(ctx: Context, args: argparse.Namespace) -> int:
     with ctx.open_client() as client:
         current = state.read_state(client)
     current["name"] = name
+    current.pop("device", None)  # device-wide switches are not part of a preset
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
     ctx.print(f"Saved the Scarlett's current settings as {name!r}")
@@ -276,7 +336,10 @@ def _change(ctx: Context, make_target: Callable[[dict], dict], *, confirm: bool,
         if p.empty:
             return 0
         if ctx.dry_run:
-            ctx.print("Dry run: nothing was changed.")
+            if ctx.simulate_from:
+                ctx.print(f"Worked out against {ctx.simulate_from}; nothing was sent to any Scarlett.")
+            else:
+                ctx.print("Dry run: nothing was changed.")
             return 0
         if confirm and p.cautions and not yes and not ctx.ask("Go ahead? [y/N] "):
             ctx.print("Nothing was changed.")
@@ -328,7 +391,7 @@ def cmd_undo(ctx: Context, args: argparse.Namespace) -> int:
     backups = sorted(folder.glob("*.json")) if folder.is_dir() else []
     if not backups:
         raise CliError("there is nothing to undo: nothing has been changed with this tool yet")
-    target = _load_file(backups[-1])
+    target = _load_file(backups[-1], device=True)  # undo also puts the device switches back
     return _change(ctx, lambda current: target, confirm=True, yes=args.yes)
 
 
@@ -483,15 +546,58 @@ def cmd_delete(ctx: Context, args: argparse.Namespace) -> int:
 def cmd_input(ctx: Context, args: argparse.Namespace) -> int:
     if not args.words:
         with ctx.open_client() as client:
-            ctx.print("\n".join(state.format_inputs(state.read_state(client))))
+            ctx.print("\n".join(state.format_inputs(_labelled(state.read_state(client)))))
         return 0
     return _change(ctx, lambda current: edits.input_edit(current, args.words), confirm=False)
+
+
+def cmd_name(ctx: Context, args: argparse.Namespace) -> int:
+    """Give an input, output, playback channel or mix your own name (kept on this computer only)."""
+    current = labels.load()
+    if not args.what:
+        if not current:
+            ctx.print("No names given yet. Example: scarlettcli name 'output 3' 'Stage left'")
+        for key, text in current.items():
+            ctx.print(f"  {key:<14} {text}")
+        return 0
+    try:
+        key, new = labels.set_label(current, args.what, " ".join(args.text) if args.text else None)
+    except labels.LabelError as exc:
+        raise CliError(str(exc)) from exc
+    labels.save(new)
+    ctx.print(f'{key} is now called "{new[key]}"' if key in new else f"{key} has no name of its own now")
+    return 0
+
+
+def cmd_device(ctx: Context, args: argparse.Namespace) -> int:
+    if not args.words:
+        with ctx.open_client() as client:
+            device = state.read_state(client).get("device", {})
+        ctx.print(f"standalone: {'on' if device.get('standalone') else 'off'}  (the Scarlett keeps routing and mixing without a computer)")
+        ctx.print(f"phantom-persist: {'on' if device.get('phantom_persist') else 'off'}  (48V that was on comes back on at power-on)")
+        return 0
+    return _change(ctx, lambda current: edits.device_edit(current, args.words), confirm=False)
+
+
+def cmd_monitor(ctx: Context, args: argparse.Namespace) -> int:
+    if not args.words:
+        with ctx.open_client() as client:
+            current = state.read_state(client)
+        mix_name = edits.monitor_mix(current)
+        if mix_name is None:
+            ctx.print(f"The headphones play {edits.headphone_source(current)}, not a mix, so inputs 1 and 2 are not "
+                      "monitored through them. To use a mix, name it: monitor stereo mix B")
+            return 0
+        ctx.print(f"Direct monitoring of inputs 1 and 2 in {mix_name} (it feeds the headphones): "
+                  f"{edits.monitor_mode(current, mix_name)}")
+        return 0
+    return _change(ctx, lambda current: edits.monitor_edit(current, args.words), confirm=False)
 
 
 def cmd_mix(ctx: Context, args: argparse.Namespace) -> int:
     if not args.words:
         with ctx.open_client() as client:
-            ctx.print("\n".join(state.format_mixer(state.read_state(client))))
+            ctx.print("\n".join(state.format_mixer(_labelled(state.read_state(client)))))
         return 0
     return _change(ctx, lambda current: edits.mix_edit(current, args.words), confirm=False)
 
@@ -499,7 +605,7 @@ def cmd_mix(ctx: Context, args: argparse.Namespace) -> int:
 def cmd_route(ctx: Context, args: argparse.Namespace) -> int:
     if not args.words:
         with ctx.open_client() as client:
-            ctx.print("\n".join(state.format_routing(state.read_state(client))))
+            ctx.print("\n".join(state.format_routing(_labelled(state.read_state(client)))))
         return 0
     if args.words[0].lower() == "split":
         if len(args.words) != 3:
@@ -646,6 +752,287 @@ def cmd_meters(ctx: Context, args: argparse.Namespace) -> int:
             return 0
 
 
+def cmd_watch(ctx: Context, args: argparse.Namespace) -> int:
+    """Print every change on the Scarlett as it happens, until Ctrl-C. Sends only read commands."""
+    from . import watch
+
+    if ctx.simulate_from:
+        raise CliError("watch needs a real Scarlett; --from only stands in for its settings")
+    with ctx.open_client() as client:
+        if not args.json:
+            ctx.print("Watching the Scarlett for changes (buttons, knobs, plugs, other apps). Ctrl-C stops.")
+        try:
+            watch.run(client, ctx.print, as_json=args.json, interval=args.interval)
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
+# --- firmware, factory reset and reboot ----------------------------------------
+
+REBOOT_WAIT_S = 30  # how long to wait for the Scarlett to come back after a restart
+
+
+def _confirm(ctx: Context, args: argparse.Namespace, word: str, lines: list[str]) -> bool:
+    """The typed word, or `--confirm WORD`. `--yes` never stands in for it."""
+    for line in lines:
+        ctx.print(line)
+    given = getattr(args, "confirm", None)
+    if given is not None:
+        if given != word:
+            raise CliError(f"this needs --confirm {word}, not --confirm {given}. Nothing was changed.")
+        return True
+    answer = ctx.ask_text(f"Type {word} to go ahead (anything else stops): ")
+    if answer != word:
+        ctx.print("Stopped; nothing was changed.")
+        return False
+    return True
+
+
+def _progress(ctx: Context, what: str):
+    shown = {"last": -1}
+
+    def report(done: int, total: int) -> None:
+        percent = 100 * done // total if total else 100
+        if percent >= shown["last"] + 10 or done == total:
+            shown["last"] = percent
+            ctx.print(f"  {what}: {percent}%")
+
+    return report
+
+
+def _wait_for_return(ctx: Context) -> int | None:
+    """After a restart: wait for the Scarlett to come back and return its firmware version."""
+    ctx.print("The Scarlett is restarting...")
+    deadline = time.monotonic() + REBOOT_WAIT_S
+    ctx.sleep(3)
+    while time.monotonic() < deadline:
+        try:
+            with ctx.open_client() as client:
+                return client.firmware
+        except Exception:
+            ctx.sleep(1)
+    return None
+
+
+def _flash_problem(segments: list[flash.Segment], steps: list[str], image: bytes | None) -> str | None:
+    """Why the job cannot be done on this flash layout, or None. Checked before anything is erased."""
+    by_name: dict[str, flash.Segment] = {}
+    for segment in segments:
+        if segment.name in by_name:
+            return f"the Scarlett lists two {segment.name} flash segments"
+        by_name[segment.name] = segment
+    for name in steps:
+        segment = by_name.get(name)
+        if segment is None:
+            return f"the Scarlett lists no {name} flash segment"
+        if not flash.SEGMENT_MIN <= segment.number <= flash.SEGMENT_MAX:
+            return f"the Scarlett lists {name} at an unexpected place ({segment.number})"
+        if segment.size <= 0:
+            return f"the Scarlett lists {name} with no size"
+    if image is not None:
+        room = by_name[flash.FIRMWARE_SEGMENT].size
+        if not image:
+            return "the firmware image is empty"
+        if len(image) > room:
+            return f"the firmware is {len(image)} bytes, but the {flash.FIRMWARE_SEGMENT} segment holds only {room}"
+    return None
+
+
+def _recovery(ctx: Context, finished: list[str], doing: str, retry: str, backup: Path) -> None:
+    """What to do after a flash job stopped part way. The Scarlett is not restarted."""
+    ctx.print("")
+    ctx.print("The Scarlett was left part way through. Do not unplug it or switch it off yet.")
+    if finished:
+        ctx.print(f"  Finished: {', '.join(finished)}.")
+    ctx.print(f"  Stopped while {doing}.")
+    ctx.print(f"  To finish, run it again: {retry}")
+    ctx.print("  Or go back to the factory firmware: scarlettcli firmware erase")
+    ctx.print(f"  Your settings were saved first to {backup}")
+    ctx.print("  If it stops responding, unplug it and plug it back in: it should start the factory firmware, "
+              "which this tool never touches.")
+
+
+def _flash_job(ctx: Context, args: argparse.Namespace, *, steps: list[str], image: bytes | None, word: str,
+               lines: list[str], label: str, retry: str, expect: int | None, expect_help: str = "") -> int:
+    """Erase the named segments, write the image if any, then restart. Saves the settings first.
+
+    Everything that can be checked is checked before the first erase. `expect` is the firmware version the
+    Scarlett should come back with (None: not known in advance).
+    """
+    with ctx.open_client() as client:
+        segments = client.flash_segments()
+    problem = _flash_problem(segments, steps, image)
+    if problem:
+        raise CliError(f"{problem}. Nothing was changed.")
+    sizes = {s.name: s.size for s in segments}
+    if ctx.dry_run:
+        for line in lines:
+            ctx.print(line)
+        for name in steps:
+            ctx.print(f"Would erase {name} ({sizes[name] // 1024} KB)")
+        if image is not None:
+            ctx.print(f"Would write {len(image)} bytes of firmware into {flash.FIRMWARE_SEGMENT}")
+        ctx.print("Would restart the Scarlett.")
+        ctx.print("Dry run: nothing was changed.")
+        return 0
+    if not _confirm(ctx, args, word, lines):
+        return 1
+    with ctx.open_client(allow_writes=True, allow_flash=True) as client:
+        if client.flash_segments() != segments:
+            raise CliError("the Scarlett's flash layout changed while this ran. Nothing was changed.")
+        try:
+            backup = _backup(state.read_state(client), label)
+        except OSError as exc:
+            raise CliError(f"could not save the settings first ({exc}). Nothing was changed.") from exc
+        ctx.print(f"Settings saved first to {backup} (load them back afterwards with: scarlettcli load --file ...)")
+        finished: list[str] = []
+        doing = ""
+        try:
+            for name in steps:
+                doing = f"erasing {name}"
+                ctx.print(f"Erasing {name}...")
+                client.erase_segment(name, progress=_progress(ctx, name), sleep=ctx.sleep)
+                finished.append(f"{name} erased")
+            if image is not None:
+                doing = f"writing the new firmware into {flash.FIRMWARE_SEGMENT}"
+                ctx.print(f"Writing {len(image)} bytes of firmware. Do not unplug the Scarlett.")
+                client.write_firmware(image, progress=_progress(ctx, "written"))
+                finished.append("new firmware written")
+        except BaseException as exc:
+            _recovery(ctx, finished, doing, retry, backup)
+            if isinstance(exc, Exception):
+                raise CliError(f"stopped while {doing}: {exc}") from exc
+            raise
+        client.reboot()
+    version = _wait_for_return(ctx)
+    if version is None:
+        ctx.print(f"The Scarlett did not come back within {REBOOT_WAIT_S} s. Unplug it and plug it back in.")
+        return 1
+    if expect is not None and version != expect:
+        ctx.print(f"The Scarlett is back, but running firmware {version}, not {expect}.")
+        if expect_help:
+            ctx.print(expect_help)
+        ctx.print(f"Your settings were saved first to {backup}")
+        return 1
+    ctx.print(f"The Scarlett is back, running firmware {version}.")
+    return 0
+
+
+def cmd_firmware(ctx: Context, args: argparse.Namespace) -> int:
+    action = args.action or "info"
+    files, problems = flash.find_firmware([Path(args.dir)] if args.dir else None)
+    if action in ("info", "list"):
+        with ctx.open_client() as client:
+            running = client.firmware
+            segments = client.flash_segments() if action == "info" else []
+        ctx.print(f"The Scarlett runs firmware {running}.")
+        for s in segments:
+            note = {flash.FACTORY_SEGMENT: "factory firmware, never touched",
+                    flash.SETTINGS_SEGMENT: "settings", flash.FIRMWARE_SEGMENT: "updated firmware"}.get(s.name, "")
+            ctx.print(f"  flash segment {s.number}: {s.name:<13} {s.size // 1024:>5} KB  {note}")
+        folders = [str(Path(args.dir))] if args.dir else [str(d) for d in flash.firmware_dirs()]
+        if files:
+            ctx.print("Firmware files found:")
+            for fw in files:
+                word = "newer" if fw.version > (running or 0) else ("the same" if fw.version == running else "older")
+                ctx.print(f"  {fw.version} ({word})  {fw.path}")
+        else:
+            ctx.print("No firmware files found in: " + ", ".join(folders))
+            ctx.print("  Focusrite's firmware in this format is collected at "
+                      "https://github.com/geoffreybennett/scarlett2-firmware ; put the .bin file in one of those folders.")
+        for problem in problems:
+            ctx.print(f"  Not used: {problem}")
+        return 0
+
+    if action == "update":
+        if args.file:
+            try:
+                fw = flash.read_firmware_file(Path(args.file))
+            except flash.FirmwareFileError as exc:
+                raise CliError(str(exc)) from exc
+        elif files and getattr(args, "confirm", None) is not None:
+            raise CliError("with --confirm, name the firmware file: scarlettcli firmware update FILE --confirm UPDATE")
+        elif files:
+            fw = files[0]
+        else:
+            raise CliError("no firmware file found; give one: scarlettcli firmware update FILE (see: scarlettcli firmware)")
+        if not fw.for_this_model:
+            raise CliError(
+                f"{fw.path} is firmware for USB device {fw.vendor_id:04x}:{fw.product_id:04x}, "
+                f"not the {model.MODEL_NAME} ({model.VENDOR_ID:04x}:{model.PRODUCT_ID:04x})"
+            )
+        with ctx.open_client() as client:
+            running = client.firmware
+        if fw.version <= (running or 0) and not args.allow_older:
+            raise CliError(
+                f"the Scarlett already runs firmware {running} and this file is {fw.version}. "
+                "To put an older or the same version on anyway, add --allow-older."
+            )
+        return _flash_job(
+            ctx, args, steps=[flash.SETTINGS_SEGMENT, flash.FIRMWARE_SEGMENT], image=fw.image, word="UPDATE",
+            label=f"firmware {fw.version}", retry=f'scarlettcli firmware update "{fw.path}"', expect=fw.version,
+            expect_help=(
+                "The update did not take: the Scarlett may have refused the new firmware and started its factory "
+                "firmware. Its settings are at factory defaults. Try the update again, or update it with "
+                "Focusrite Control 2."
+            ),
+            lines=[
+                f"Firmware update: {running} -> {fw.version} ({fw.path.name}).",
+                "This erases the Scarlett's settings (they go back to factory defaults), writes the new firmware "
+                "and restarts it. Audio stops until it is back. Do not unplug it while this runs.",
+            ],
+        )
+
+    if action == "erase":
+        return _flash_job(
+            ctx, args, steps=[flash.SETTINGS_SEGMENT, flash.FIRMWARE_SEGMENT], image=None, word="ERASE",
+            label="erasing firmware", retry="scarlettcli firmware erase", expect=None,
+            lines=[
+                "This erases the Scarlett's updated firmware and its settings, then restarts it. It comes back "
+                "running the firmware it left the factory with, set to factory defaults.",
+                "Focusrite Control 2 may then offer a firmware update.",
+            ],
+        )
+    raise CliError(f"unknown firmware action {action!r}; use info, update or erase")
+
+
+def cmd_reset(ctx: Context, args: argparse.Namespace) -> int:
+    """Factory reset: erase the settings and restart. The firmware stays as it is."""
+    with ctx.open_client() as client:
+        running = client.firmware
+    return _flash_job(
+        ctx, args, steps=[flash.SETTINGS_SEGMENT], image=None, word="RESET", label="factory reset",
+        retry="scarlettcli reset", expect=running,
+        expect_help="A factory reset keeps the firmware, so this is unexpected; check it with: scarlettcli firmware",
+        lines=["This sets every setting on the Scarlett back to factory defaults and restarts it. "
+               "The firmware stays as it is. Audio stops until it is back."],
+    )
+
+
+def cmd_reboot(ctx: Context, args: argparse.Namespace) -> int:
+    """Restart the Scarlett. Settings and firmware stay as they are."""
+    if ctx.dry_run:
+        ctx.print("Would restart the Scarlett.\nDry run: nothing was changed.")
+        return 0
+    if not args.yes and not ctx.ask("Restart the Scarlett? Audio stops for a few seconds. [y/N] "):
+        ctx.print("Nothing was changed.")
+        return 1
+    with ctx.open_client(allow_writes=True, allow_flash=True) as client:
+        running = client.firmware
+        client.reboot()
+    version = _wait_for_return(ctx)
+    if version is None:
+        ctx.print(f"The Scarlett did not come back within {REBOOT_WAIT_S} s. Unplug it and plug it back in.")
+        return 1
+    if version != running:
+        ctx.print(f"The Scarlett is back, but running firmware {version}, not {running} as before the restart.")
+        ctx.print("Check it with: scarlettcli firmware")
+        return 1
+    ctx.print(f"The Scarlett is back, running firmware {version}.")
+    return 0
+
+
 def cmd_doctor(ctx: Context, args: argparse.Namespace) -> int:
     """Say what this tool can see on this computer. Talks to nothing and changes nothing."""
     from .usb_transport import find_libusb
@@ -684,6 +1071,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--trace", action="store_true", help="print every command sent to the device")
     parser.add_argument(
         "-n", "--dry-run", action="store_true", help="show what a command would change, but change nothing"
+    )
+    parser.add_argument(
+        "--from",
+        dest="simulate_from",
+        metavar="FILE",
+        help="use a saved state (show --json, save, a backup) instead of a Scarlett: read commands print it, "
+        "changes are worked out against it and never sent",
     )
     parser.add_argument(
         "--allow-untested-firmware",
@@ -747,6 +1141,29 @@ def build_parser() -> argparse.ArgumentParser:
     inp.add_argument("words", nargs="*", metavar="setting")
     inp.set_defaults(func=cmd_input)
 
+    name_cmd = sub.add_parser(
+        "name",
+        help="your own name for an input, output, playback channel or mix: name 'output 3' Stage left; "
+        "name 'output 3' (no name) removes it; kept on this computer only",
+    )
+    name_cmd.add_argument("what", nargs="?", help="for example 'input 1', 'output 3', 'playback 1', 'mix b'")
+    name_cmd.add_argument("text", nargs="*", help="the name; leave it out to remove the name")
+    name_cmd.set_defaults(func=cmd_name)
+
+    device = sub.add_parser(
+        "device", help="device-wide switches: device standalone on|off, device phantom-persist on|off"
+    )
+    device.add_argument("words", nargs="*", metavar="setting")
+    device.set_defaults(func=cmd_device)
+
+    monitor = sub.add_parser(
+        "monitor",
+        help="hear inputs 1 and 2 with no delay: monitor mono | stereo | off [mix B] [dB] (the mix feeding the "
+        "headphones unless a mix is named)",
+    )
+    monitor.add_argument("words", nargs="*", metavar="setting")
+    monitor.set_defaults(func=cmd_monitor)
+
     mix = sub.add_parser(
         "mix",
         help="change a mix: mix A mute|unmute|solo|unsolo <channel>; mix A level <channel> <dB|off>; "
@@ -786,6 +1203,34 @@ def build_parser() -> argparse.ArgumentParser:
     meters.add_argument("--json", action="store_true", help="print one reading as JSON")
     meters.set_defaults(func=cmd_meters)
 
+    fw = sub.add_parser(
+        "firmware",
+        help="firmware: firmware (what runs, flash, files found; changes nothing) | firmware update [FILE] | "
+        "firmware erase (back to factory firmware)",
+    )
+    fw.add_argument("action", nargs="?", choices=("info", "list", "update", "erase"), help="default: info")
+    fw.add_argument("file", nargs="?", help="firmware file for update (default: the newest one found)")
+    fw.add_argument("--dir", help="look for firmware files in this folder")
+    fw.add_argument("--allow-older", action="store_true", help="allow an older or the same version")
+    fw.add_argument("--confirm", metavar="WORD",
+                    help="for scripts: the word that would be typed (UPDATE or ERASE); update then needs FILE")
+    fw.set_defaults(func=cmd_firmware)
+
+    reset = sub.add_parser("reset", help="factory reset: every setting back to default, then restart (firmware kept)")
+    reset.add_argument("--confirm", metavar="WORD", help="for scripts: the word that would be typed (RESET)")
+    reset.set_defaults(func=cmd_reset)
+
+    reboot = sub.add_parser("reboot", help="restart the Scarlett (settings and firmware kept)")
+    reboot.add_argument("--yes", action="store_true", help="do not ask first")
+    reboot.set_defaults(func=cmd_reboot)
+
+    watch_cmd = sub.add_parser(
+        "watch", help="print each change as it happens: buttons, knobs, plugs, other apps (changes nothing)"
+    )
+    watch_cmd.add_argument("--json", action="store_true", help="one JSON object per change")
+    watch_cmd.add_argument("--interval", type=float, default=0.5, help="seconds between checks (default 0.5)")
+    watch_cmd.set_defaults(func=cmd_watch)
+
     doctor = sub.add_parser(
         "doctor", help="say what this tool can see on this computer: USB, drivers, the app (changes nothing)"
     )
@@ -808,6 +1253,7 @@ def main(
     ask: Callable[[str], bool] | None = None,
     sleep: Callable[[float], None] | None = None,
     kernel_cards: Callable[[], list[int]] | None = None,
+    ask_text: Callable[[str], str] | None = None,
 ) -> int:
     if out is None and err is None:
         for stream in (sys.stdout, sys.stderr):  # a Windows console in an old code page must not stop the tool
@@ -823,10 +1269,11 @@ def main(
     ctx = Context(
         out, err, connect=connect, fc2_running=fc2_running, ask=ask, trace=args.trace, dry_run=args.dry_run, sleep=sleep,
         kernel_cards=kernel_cards, allow_untested_firmware=args.allow_untested_firmware,
+        simulate_from=args.simulate_from, ask_text=ask_text,
     )
     try:
         return args.func(ctx, args)
-    except (CliError, DeviceError, ReadOnlyError) as exc:
+    except (CliError, DeviceError, ReadOnlyError, ValueError) as exc:
         err.write(f"scarlettcli: {exc}\n")
         return 1
     except Exception as exc:  # USB-level failures from the transport

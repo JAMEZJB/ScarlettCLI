@@ -102,11 +102,13 @@ class SafetyTests(unittest.TestCase):
                 client._command(cmd, bytes(8))
         self.assertEqual(fake.write_commands, [])
 
-    def test_unknown_commands_are_refused_even_when_writes_are_on(self):
+    def test_flash_and_unknown_commands_are_refused_even_when_writes_are_on(self):
+        # Reboot, erase and write need a client opened for flash work; reading a segment back
+        # and unknown commands are never sent at all.
         fake = FakeScarlett()
         client = started(fake, allow_writes=True)
         before = len(fake.commands)
-        for cmd in (0x00000003, 0x00004000, 0x00004002, 0x00004004, 0x00004005, 0x12345678):
+        for cmd in (0x00000003, 0x00004002, 0x00004004, 0x00004005, 0x12345678):
             with self.subTest(hex(cmd)), self.assertRaises(ReadOnlyError):
                 client._command(cmd)
         self.assertEqual(len(fake.commands), before)

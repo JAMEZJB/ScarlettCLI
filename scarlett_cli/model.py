@@ -50,16 +50,27 @@ SETTING_MIXER_STATE = "mixerState"
 SETTING_MIX_BUS_STATES = "mixBusStates"
 SETTING_MIXER_SPLIT = "mixerSplitToMono"
 SETTING_OUTPUT_SPLIT = "splitToMono"
+# Read-only reports and device-wide switches (names from the device map).
+SETTING_JACKS = "inputTRSPresent"
+SETTING_STANDALONE = "enableStandalone"
+SETTING_PHANTOM_PERSIST = "enablePhantomPersist"
+SETTING_POWER_CYCLES = "powerCycleCounter"
+SETTING_SECONDS_ON = "totalSecondsCounter"
 
 # Settings the device stores as 0x02/0x03 while it mutes during a change.
 MUTEABLE_SETTINGS = frozenset({SETTING_LEVEL, SETTING_PHANTOM})
 
 # Messages (DATA_CMD values) this tool may ever send, by the setting they
 # belong to. Anything else is refused. In particular never: 4 and 35 (flash
-# control), 7 (factory test mode), 19 (reset).
+# control), 7 (factory test mode), 19 (reset). 6 (save settings) is sent only after the two
+# device switches below, by client.set_device_switch.
 SAFE_ACTIVATE_VALUES = frozenset({11, 12, 13, 14, 15, 16, 17, 23, 24, 36, 37, 38, 39})
 # Starting or cancelling Auto Gain has its own message, sent only by the auto gain command.
 AUTOGAIN_ACTIVATE = 10
+# Settings that have no message of their own: written as plain data, then kept by asking the
+# device to save its settings (DATA_CMD 6), as the Linux driver does on the models that offer them.
+CONFIG_SAVE_ACTIVATE = 6
+DEVICE_SWITCHES = {"standalone": "enableStandalone", "phantom_persist": "enablePhantomPersist"}
 SLEEP_TIME_MAX_S = 86400  # 24 hours, the limit the Linux driver uses
 # What the device says about the last Auto Gain run (its own names, from the device map).
 AUTOGAIN_RESULTS = {

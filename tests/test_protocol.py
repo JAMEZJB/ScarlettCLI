@@ -45,11 +45,13 @@ class FramingTests(unittest.TestCase):
         self.assertEqual(protocol.decode_notification(struct.pack("<II", 0x80000001, 0)), 0x80000001)
         self.assertIsNone(protocol.decode_notification(b"\x01\x00\x00\x00"))
 
-    def test_no_dangerous_command_is_allowed(self):
-        # Reboot and every flash command from the Linux driver.
-        for cmd in (0x00000003, 0x00004000, 0x00004001, 0x00004002, 0x00004003, 0x00004004, 0x00004005):
-            self.assertNotIn(cmd, protocol.ALLOWED_COMMANDS)
+    def test_flash_commands_are_kept_apart(self):
+        # Reboot, erase and write live in their own list, which the client only sends when opened for
+        # flash work; reading a segment back is never used.
+        self.assertEqual(protocol.FLASH_COMMANDS, {0x00000003, 0x00004002, 0x00004004})
+        self.assertNotIn(0x00004005, protocol.ALLOWED_COMMANDS)
         self.assertFalse(protocol.READ_COMMANDS & protocol.WRITE_COMMANDS)
+        self.assertFalse(protocol.FLASH_COMMANDS & (protocol.READ_COMMANDS | protocol.WRITE_COMMANDS))
 
 
 class ModelTests(unittest.TestCase):

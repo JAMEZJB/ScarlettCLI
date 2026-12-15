@@ -78,6 +78,20 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(fake.write_commands, [])
         self.assertEqual(len(client.sent), sent)
 
+    def test_the_gate_also_covers_flash_and_restart(self):
+        # Same as above, for the commands that erase, write flash or restart.
+        fake = FakeScarlett()
+        client = ScarlettClient(fake, allow_writes=True, allow_flash=True)
+        client.start()
+        client.firmware = UNTESTED
+        for call in (lambda: client.erase_segment("App_Settings", sleep=lambda s: None),
+                     lambda: client.write_firmware(b"synthetic placeholder"),
+                     client.reboot):
+            with self.assertRaises(UntestedFirmwareError):
+                call()
+        self.assertEqual(fake.write_commands, [])
+        self.assertEqual((fake.erased, fake.rebooted), ([], False))
+
     def test_no_write_before_start(self):
         for firmware in (UNTESTED, min(model.PROVEN_FIRMWARE)):
             with self.subTest(firmware=firmware):
